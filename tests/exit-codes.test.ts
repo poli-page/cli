@@ -12,6 +12,8 @@ import {
 	EnvironmentNotFoundError,
 	UnsupportedFileTypeError,
 	InsufficientRoleError,
+	ApiKeyExpiredError,
+	ProjectOutOfScopeError,
 } from '../src/api-client.js';
 
 describe('ExitCode constants (cli-spec §1.2)', () => {
@@ -85,6 +87,20 @@ describe('errorToExitCode', () => {
 	it('returns NOT_AUTHORIZED (5) for EnvironmentProtectedError', () => {
 		expect(errorToExitCode(new EnvironmentProtectedError('protected'))).toBe(
 			ExitCode.NOT_AUTHORIZED
+		);
+	});
+
+	it('returns NOT_AUTHENTICATED (4) for ApiKeyExpiredError, whatever its message', () => {
+		expect(errorToExitCode(new ApiKeyExpiredError('expired'))).toBe(ExitCode.NOT_AUTHENTICATED);
+	});
+
+	it('returns NOT_AUTHORIZED (5) for ProjectOutOfScopeError', () => {
+		expect(errorToExitCode(new ProjectOutOfScopeError('scope'))).toBe(ExitCode.NOT_AUTHORIZED);
+	});
+
+	it('still returns NOT_AUTHENTICATED (4) for the local not-logged-in error', () => {
+		expect(errorToExitCode(new Error('Not logged in. Run `poli login`.'))).toBe(
+			ExitCode.NOT_AUTHENTICATED
 		);
 	});
 

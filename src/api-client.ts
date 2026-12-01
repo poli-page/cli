@@ -89,6 +89,39 @@ export class InsufficientRoleError extends ApiError {
 		super('INSUFFICIENT_ROLE', 403, message, retryAfter);
 	}
 }
+// API key errors (cli-spec §1.2). The message is the spec's actionable text,
+// whatever detail the server sent: command error handlers print it as is.
+export const API_KEY_MESSAGES = {
+	MISSING_API_KEY:
+		'No API key found. Create one in the dashboard (API keys) and set POLI_PAGE_API_KEY.',
+	INVALID_API_KEY:
+		'This API key is not valid: it is unknown or was revoked, or its service account was disabled or deleted. Create a new one in the dashboard (API keys) and update POLI_PAGE_API_KEY.',
+	API_KEY_EXPIRED:
+		'Your API key has expired. Create a new one in the dashboard (API keys) and update POLI_PAGE_API_KEY.',
+	PROJECT_OUT_OF_SCOPE:
+		'This API key is restricted to other projects. Use a key that includes this project, or create one in the dashboard (API keys).',
+} as const;
+
+export class MissingApiKeyError extends ApiError {
+	constructor(_message?: string, retryAfter?: number) {
+		super('MISSING_API_KEY', 401, API_KEY_MESSAGES.MISSING_API_KEY, retryAfter);
+	}
+}
+export class InvalidApiKeyError extends ApiError {
+	constructor(_message?: string, retryAfter?: number) {
+		super('INVALID_API_KEY', 401, API_KEY_MESSAGES.INVALID_API_KEY, retryAfter);
+	}
+}
+export class ApiKeyExpiredError extends ApiError {
+	constructor(_message?: string, retryAfter?: number) {
+		super('API_KEY_EXPIRED', 401, API_KEY_MESSAGES.API_KEY_EXPIRED, retryAfter);
+	}
+}
+export class ProjectOutOfScopeError extends ApiError {
+	constructor(_message?: string, retryAfter?: number) {
+		super('PROJECT_OUT_OF_SCOPE', 403, API_KEY_MESSAGES.PROJECT_OUT_OF_SCOPE, retryAfter);
+	}
+}
 // No class for PUBLISH_IN_PROGRESS: the API sends it as 409 on a publish and
 // 503 on a render, and a registry class carries one fixed status.
 
@@ -110,6 +143,10 @@ const TYPED_ERROR_REGISTRY: Record<string, TypedErrorCtor> = {
 	ENVIRONMENT_NOT_FOUND: EnvironmentNotFoundError,
 	UNSUPPORTED_FILE_TYPE: UnsupportedFileTypeError,
 	INSUFFICIENT_ROLE: InsufficientRoleError,
+	MISSING_API_KEY: MissingApiKeyError,
+	INVALID_API_KEY: InvalidApiKeyError,
+	API_KEY_EXPIRED: ApiKeyExpiredError,
+	PROJECT_OUT_OF_SCOPE: ProjectOutOfScopeError,
 };
 
 export interface DeviceRequestResult {

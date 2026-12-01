@@ -43,6 +43,10 @@ import {
 	EnvironmentNotFoundError,
 	UnsupportedFileTypeError,
 	InsufficientRoleError,
+	MissingApiKeyError,
+	InvalidApiKeyError,
+	ApiKeyExpiredError,
+	ProjectOutOfScopeError,
 } from './api-client.js';
 import { ManifestValidationError } from './manifest.schema.js';
 
@@ -69,7 +73,8 @@ export function errorToExitCode(err: unknown): ExitCodeValue {
 			err instanceof OrgPaymentGraceError ||
 			err instanceof OrgCancelledError ||
 			err instanceof OrgPurgedError ||
-			err instanceof ThumbnailsNotAvailableError
+			err instanceof ThumbnailsNotAvailableError ||
+			err instanceof ProjectOutOfScopeError
 		) {
 			return ExitCode.NOT_AUTHORIZED;
 		}
@@ -84,8 +89,14 @@ export function errorToExitCode(err: unknown): ExitCodeValue {
 			return ExitCode.INVALID_LOCAL_STATE;
 		}
 
-		// Authentication needed.
-		if (/Not logged in|POLI_PAGE_API_KEY/i.test(err.message)) {
+		// Authentication needed: the API refused the key (typed), or the CLI
+		// found no session or a malformed key locally (no API call was made).
+		if (
+			err instanceof MissingApiKeyError ||
+			err instanceof InvalidApiKeyError ||
+			err instanceof ApiKeyExpiredError ||
+			(!(err instanceof ApiError) && /Not logged in|POLI_PAGE_API_KEY/i.test(err.message))
+		) {
 			return ExitCode.NOT_AUTHENTICATED;
 		}
 

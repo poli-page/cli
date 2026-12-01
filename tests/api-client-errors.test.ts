@@ -17,6 +17,10 @@ import {
 	EnvironmentNotFoundError,
 	UnsupportedFileTypeError,
 	InsufficientRoleError,
+	MissingApiKeyError,
+	InvalidApiKeyError,
+	ApiKeyExpiredError,
+	ProjectOutOfScopeError,
 } from '../src/api-client.js';
 import { ExitCode, errorToExitCode } from '../src/exit-codes.js';
 import realResponses from './fixtures/api-error-responses.json';
@@ -115,6 +119,57 @@ describe('api-client error mapping', () => {
 				expect(err.message).toBe(`${status} ${code}`);
 			}
 		);
+
+		const keyCases: Array<[string, number, new (message: string) => ApiError, number, string]> = [
+			[
+				'MISSING_API_KEY',
+				401,
+				MissingApiKeyError,
+				ExitCode.NOT_AUTHENTICATED,
+				'No API key found. Create one in the dashboard (API keys) and set POLI_PAGE_API_KEY.',
+			],
+			[
+				'INVALID_API_KEY',
+				401,
+				InvalidApiKeyError,
+				ExitCode.NOT_AUTHENTICATED,
+				'This API key is not valid: it is unknown or was revoked, or its service account was disabled or deleted. Create a new one in the dashboard (API keys) and update POLI_PAGE_API_KEY.',
+			],
+			[
+				'API_KEY_EXPIRED',
+				401,
+				ApiKeyExpiredError,
+				ExitCode.NOT_AUTHENTICATED,
+				'Your API key has expired. Create a new one in the dashboard (API keys) and update POLI_PAGE_API_KEY.',
+			],
+			[
+				'PROJECT_OUT_OF_SCOPE',
+				403,
+				ProjectOutOfScopeError,
+				ExitCode.NOT_AUTHORIZED,
+				'This API key is restricted to other projects. Use a key that includes this project, or create one in the dashboard (API keys).',
+			],
+		];
+
+		it.each(keyCases)(
+			'maps %s (%i) to a typed error, the spec message and its exit code',
+			async (code, status, ctor, exit, message) => {
+				mockFetchOnce(status, envelope(code, 'server detail'));
+				const err = await callAnyEndpoint().catch((e) => e);
+				expect(err).toBeInstanceOf(ctor);
+				expect(err.code).toBe(code);
+				expect(err.httpStatus).toBe(status);
+				expect(err.message).toBe(message);
+				expect(errorToExitCode(err)).toBe(exit);
+			}
+		);
+
+		it('keeps an unrelated unknown API code at exit 3', async () => {
+			mockFetchOnce(401, envelope('SOMETHING_NEW'));
+			const err = await callAnyEndpoint().catch((e) => e);
+			expect(err.constructor).toBe(ApiError);
+			expect(errorToExitCode(err)).toBe(ExitCode.NETWORK_OR_API_ERROR);
+		});
 
 		it('has no typed class for PAYMENT_REQUIRED: the payment-grace block is 403 ORGANIZATION_PAYMENT_GRACE (#399)', async () => {
 			mockFetchOnce(402, envelope('PAYMENT_REQUIRED'));

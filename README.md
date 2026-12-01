@@ -626,8 +626,8 @@ Imperative commands (`init` without `--starter`, `new`, `link`, `unlink`, `logou
 | `1`  | Recoverable inconsistency (already logged in, already linked)                                          |
 | `2`  | Invalid usage (bad args, template not found, project not published in that environment, non-TTY context where TTY is required) |
 | `3`  | Network / API error (timeout, 5xx, unspecified 4xx)                                                    |
-| `4`  | Not authenticated — run `poli login` or set `POLI_PAGE_API_KEY`                                        |
-| `5`  | Not authorized (insufficient role, protected environment, `THUMBNAILS_NOT_AVAILABLE`)                  |
+| `4`  | Not authenticated: run `poli login` or set `POLI_PAGE_API_KEY`; or the API answered `MISSING_API_KEY`, `INVALID_API_KEY` or `API_KEY_EXPIRED` |
+| `5`  | Not authorized (insufficient role, protected environment, `PROJECT_OUT_OF_SCOPE`, `THUMBNAILS_NOT_AVAILABLE`) |
 | `6`  | Invalid local state (no project, invalid `poli-page.json`, project not linked, empty folder where required) |
 
 These map to the centralised `ExitCode` constants in `src/exit-codes.ts`. Every handler routes errors through `errorToExitCode(err)`.
@@ -738,6 +738,22 @@ A service key publishes into its own environment only. Pass `--env <a>`, or use 
 ### `This API key belongs to organization "<name>" (<slug>, <id>), but this folder is linked to organization "<slug>" (<id>)...`
 
 `poli publish` with `POLI_PAGE_API_KEY` set to a key of another organization than the manifest's `cloud.orgId`. Since a key publishes to `cloud.projectSlug` in its own organization, the CLI refuses before any upload rather than publish to a same-slug project there. Use a service key of the linked organization, or, if the folder belongs to the key's organization, run `poli unlink`, then `poli link`. If you are logged in to the linked organization, the key wins over your session while it is set (the message then says so): unset `POLI_PAGE_API_KEY` to publish with the session. Exit code `2`.
+
+### `No API key found. Create one in the dashboard (API keys) and set POLI_PAGE_API_KEY.`
+
+The API received no key (`MISSING_API_KEY`). Create a key on the dashboard's API keys page and export it as `POLI_PAGE_API_KEY`. Exit code `4`.
+
+### `This API key is not valid: it is unknown or was revoked, or its service account was disabled or deleted...`
+
+The API does not accept the key (`INVALID_API_KEY`): it never existed, it was revoked, its environment was deleted, or its service account was disabled or deleted. Create a new key on the dashboard's API keys page and update `POLI_PAGE_API_KEY`. Exit code `4`.
+
+### `Your API key has expired. Create a new one in the dashboard (API keys) and update POLI_PAGE_API_KEY.`
+
+The key passed its expiry date (`API_KEY_EXPIRED`). Create a new key on the dashboard's API keys page and update `POLI_PAGE_API_KEY`. Exit code `4`.
+
+### `This API key is restricted to other projects. Use a key that includes this project, or create one in the dashboard (API keys).`
+
+The key is limited to some projects and this folder's project is not one of them (`PROJECT_OUT_OF_SCOPE`). Use a key that includes the project, or create one on the dashboard's API keys page. Exit code `5`.
 
 ### `This folder isn't linked to a cloud project. Run \`poli link\` first.`
 

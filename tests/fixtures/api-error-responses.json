@@ -15,7 +15,7 @@
 			"status": 401,
 			"body": "{\"error\":\"MISSING_API_KEY\",\"requestId\":\"53fe3b7f-9560-4356-a810-d86763529cf1\"}",
 			"expectedCode": "MISSING_API_KEY",
-			"expectedMessage": "401 MISSING_API_KEY"
+			"expectedMessage": "No API key found. Create one in the dashboard (API keys) and set POLI_PAGE_API_KEY."
 		},
 		{
 			"name": "/v1 route with an unknown API key",
@@ -23,7 +23,7 @@
 			"status": 401,
 			"body": "{\"error\":\"INVALID_API_KEY\",\"requestId\":\"b67d06eb-48f9-41b2-8416-5cf47f1d6d2f\"}",
 			"expectedCode": "INVALID_API_KEY",
-			"expectedMessage": "401 INVALID_API_KEY"
+			"expectedMessage": "This API key is not valid: it is unknown or was revoked, or its service account was disabled or deleted. Create a new one in the dashboard (API keys) and update POLI_PAGE_API_KEY."
 		},
 		{
 			"name": "device poll with an unknown device code",
