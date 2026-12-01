@@ -739,9 +739,9 @@ A service key publishes into its own environment only. Pass `--env <a>`, or use 
 
 `poli publish` with `POLI_PAGE_API_KEY` set to a key of another organization than the manifest's `cloud.orgId`. Since a key publishes to `cloud.projectSlug` in its own organization, the CLI refuses before any upload rather than publish to a same-slug project there. Use a service key of the linked organization, or, if the folder belongs to the key's organization, run `poli unlink`, then `poli link`. If you are logged in to the linked organization, the key wins over your session while it is set (the message then says so): unset `POLI_PAGE_API_KEY` to publish with the session. Exit code `2`.
 
-### `No API key found. Create one in the dashboard (API keys) and set POLI_PAGE_API_KEY.`
+### `Not authenticated: your session has expired or no API key was sent. Run \`poli login\`, or set POLI_PAGE_API_KEY...`
 
-The API received no key (`MISSING_API_KEY`). Create a key on the dashboard's API keys page and export it as `POLI_PAGE_API_KEY`. Exit code `4`.
+The API answered `MISSING_API_KEY`: it received no valid credential. Either your `poli login` session has expired (run `poli login` again), or no API key was sent (create a key on the dashboard's API keys page and export it as `POLI_PAGE_API_KEY`). Exit code `4`.
 
 ### `This API key is not valid: it is unknown or was revoked, or its service account was disabled or deleted...`
 

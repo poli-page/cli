@@ -15,7 +15,7 @@
 			"status": 401,
 			"body": "{\"error\":\"MISSING_API_KEY\",\"requestId\":\"53fe3b7f-9560-4356-a810-d86763529cf1\"}",
 			"expectedCode": "MISSING_API_KEY",
-			"expectedMessage": "No API key found. Create one in the dashboard (API keys) and set POLI_PAGE_API_KEY."
+			"expectedMessage": "Not authenticated: your session has expired or no API key was sent. Run `poli login`, or set POLI_PAGE_API_KEY to a key created in the dashboard (API keys)."
 		},
 		{
 			"name": "/v1 route with an unknown API key",

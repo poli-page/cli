@@ -126,7 +126,7 @@ describe('api-client error mapping', () => {
 				401,
 				MissingApiKeyError,
 				ExitCode.NOT_AUTHENTICATED,
-				'No API key found. Create one in the dashboard (API keys) and set POLI_PAGE_API_KEY.',
+				'Not authenticated: your session has expired or no API key was sent. Run `poli login`, or set POLI_PAGE_API_KEY to a key created in the dashboard (API keys).',
 			],
 			[
 				'INVALID_API_KEY',
