@@ -743,7 +743,7 @@ A service key publishes into its own environment only. Pass `--env <a>`, or use 
 
 The API answered `MISSING_API_KEY`: it received no valid credential. Either your `poli login` session has expired (run `poli login` again), or no API key was sent (create a key on the dashboard's API keys page and export it as `POLI_PAGE_API_KEY`). Exit code `4`.
 
-### `This API key is not valid: it is unknown or was revoked, or its service account was disabled or deleted...`
+### `This API key is not valid: it is unknown or was revoked, its environment was deleted, or its service account was disabled or deleted...`
 
 The API does not accept the key (`INVALID_API_KEY`): it never existed, it was revoked, its environment was deleted, or its service account was disabled or deleted. Create a new key on the dashboard's API keys page and update `POLI_PAGE_API_KEY`. Exit code `4`.
 

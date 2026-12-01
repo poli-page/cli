@@ -133,7 +133,7 @@ describe('api-client error mapping', () => {
 				401,
 				InvalidApiKeyError,
 				ExitCode.NOT_AUTHENTICATED,
-				'This API key is not valid: it is unknown or was revoked, or its service account was disabled or deleted. Create a new one in the dashboard (API keys) and update POLI_PAGE_API_KEY.',
+				'This API key is not valid: it is unknown or was revoked, its environment was deleted, or its service account was disabled or deleted. Create a new one in the dashboard (API keys) and update POLI_PAGE_API_KEY.',
 			],
 			[
 				'API_KEY_EXPIRED',

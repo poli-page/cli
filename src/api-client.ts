@@ -89,13 +89,15 @@ export class InsufficientRoleError extends ApiError {
 		super('INSUFFICIENT_ROLE', 403, message, retryAfter);
 	}
 }
-// API key errors (cli-spec §1.2). The message is the spec's actionable text,
-// whatever detail the server sent: command error handlers print it as is.
+// API key errors (cli-spec §1.2). The message is always the spec's actionable
+// text: the constructors ignore the message argument (the registry passes the
+// server's detail, which is dropped), so build them with no argument and do
+// not rely on rewording one; command error handlers print the text as is.
 export const API_KEY_MESSAGES = {
 	MISSING_API_KEY:
 		'Not authenticated: your session has expired or no API key was sent. Run `poli login`, or set POLI_PAGE_API_KEY to a key created in the dashboard (API keys).',
 	INVALID_API_KEY:
-		'This API key is not valid: it is unknown or was revoked, or its service account was disabled or deleted. Create a new one in the dashboard (API keys) and update POLI_PAGE_API_KEY.',
+		'This API key is not valid: it is unknown or was revoked, its environment was deleted, or its service account was disabled or deleted. Create a new one in the dashboard (API keys) and update POLI_PAGE_API_KEY.',
 	API_KEY_EXPIRED:
 		'Your API key has expired. Create a new one in the dashboard (API keys) and update POLI_PAGE_API_KEY.',
 	PROJECT_OUT_OF_SCOPE:

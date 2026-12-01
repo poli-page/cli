@@ -12,6 +12,8 @@ import {
 	EnvironmentNotFoundError,
 	UnsupportedFileTypeError,
 	InsufficientRoleError,
+	MissingApiKeyError,
+	InvalidApiKeyError,
 	ApiKeyExpiredError,
 	ProjectOutOfScopeError,
 } from '../src/api-client.js';
@@ -90,18 +92,23 @@ describe('errorToExitCode', () => {
 		);
 	});
 
-	it('returns NOT_AUTHENTICATED (4) for ApiKeyExpiredError, whatever its message', () => {
-		expect(errorToExitCode(new ApiKeyExpiredError('expired'))).toBe(ExitCode.NOT_AUTHENTICATED);
-	});
-
-	it('returns NOT_AUTHORIZED (5) for ProjectOutOfScopeError', () => {
-		expect(errorToExitCode(new ProjectOutOfScopeError('scope'))).toBe(ExitCode.NOT_AUTHORIZED);
-	});
-
-	it('still returns NOT_AUTHENTICATED (4) for the local not-logged-in error', () => {
-		expect(errorToExitCode(new Error('Not logged in. Run `poli login`.'))).toBe(
-			ExitCode.NOT_AUTHENTICATED
-		);
+	it.each([
+		['MissingApiKeyError', new MissingApiKeyError(), ExitCode.NOT_AUTHENTICATED],
+		['InvalidApiKeyError', new InvalidApiKeyError(), ExitCode.NOT_AUTHENTICATED],
+		['ApiKeyExpiredError', new ApiKeyExpiredError(), ExitCode.NOT_AUTHENTICATED],
+		['ProjectOutOfScopeError', new ProjectOutOfScopeError(), ExitCode.NOT_AUTHORIZED],
+		[
+			'an untyped ApiError whose text names POLI_PAGE_API_KEY',
+			new ApiError('UNAUTHORIZED', 401, 'Set POLI_PAGE_API_KEY'),
+			ExitCode.NETWORK_OR_API_ERROR,
+		],
+		[
+			'an untyped ApiError whose text says Not logged in',
+			new ApiError('UNAUTHORIZED', 401, 'Not logged in'),
+			ExitCode.NETWORK_OR_API_ERROR,
+		],
+	])('maps %s by its type, not its message text', (_name, err, exit) => {
+		expect(errorToExitCode(err)).toBe(exit);
 	});
 
 	it('returns NOT_AUTHORIZED (5) for InsufficientRoleError', () => {

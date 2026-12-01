@@ -23,7 +23,7 @@
 			"status": 401,
 			"body": "{\"error\":\"INVALID_API_KEY\",\"requestId\":\"b67d06eb-48f9-41b2-8416-5cf47f1d6d2f\"}",
 			"expectedCode": "INVALID_API_KEY",
-			"expectedMessage": "This API key is not valid: it is unknown or was revoked, or its service account was disabled or deleted. Create a new one in the dashboard (API keys) and update POLI_PAGE_API_KEY."
+			"expectedMessage": "This API key is not valid: it is unknown or was revoked, its environment was deleted, or its service account was disabled or deleted. Create a new one in the dashboard (API keys) and update POLI_PAGE_API_KEY."
 		},
 		{
 			"name": "device poll with an unknown device code",
