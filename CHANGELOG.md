@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.0] — 2026-12-01
+
 ### Added
 - **`poli link --org <slug>` links without a prompt.** `poli link` always asked for the organization in a picker, so it could not run without a terminal (CI, scripts, agents). `--org <slug>` now picks it; an unknown slug (an empty `--org ""` too) fails with `Organization "<slug>" not found. Available: …` (exit `2`), before any file is read. Without `--org`, an account with a single organization uses it without asking, as `poli init --starter` does; with several, `poli link` still asks in a terminal and, without one (stdin or stdout not a TTY), exits `2`, listing the slugs and asking for `--org <slug>`, instead of failing in the prompt. The `poli init --starter` message for several organizations now points to `poli link --org <slug>`.
 
@@ -472,7 +474,8 @@ auth improvements.
 - `poli versions list` / `poli versions download` — manage published versions.
 - `poli thumbnail` — generate page thumbnail images via the cloud API.
 
-[Unreleased]: https://github.com/poli-page/cli/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/poli-page/cli/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/poli-page/cli/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/poli-page/cli/compare/v0.9.0...v0.10.0
 [0.1.2]: https://github.com/poli-page/cli/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/poli-page/cli/compare/v0.1.0...v0.1.1
