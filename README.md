@@ -200,6 +200,7 @@ poli clone acme/invoices my-invoices  # writes ./my-invoices
 - It needs `poli login` and edit access to the project: a project you can only view exits `5`; one that does not exist or that you cannot see exits `2`.
 - Every path of the draft is checked before anything is written: a path outside the project file set, or one some systems cannot hold (`:`, a reserved name such as `con`, a name ending in `.` or a space), refuses the clone. A draft over 1000 files or 20 MiB is refused too.
 - Every file is downloaded and checked against the size and SHA-256 the draft lists before the first write. Any failure removes what the clone wrote (the folder, when it created it), so you can run it again.
+- A listing it refuses (an unsafe path, over the caps) or a download that fails or does not match exits `3`.
 - The written `poli-page.json` gets the `cloud:` block, the folder is recorded as a [confirmed link](#confirmed-links), and every file gets its [draft base](#draft-bases): `poli dev` syncs it without asking and without overwriting anyone's change.
 - Piped, or with `--json`, it prints `{ dir, orgSlug, projectSlug, files }`.
 
