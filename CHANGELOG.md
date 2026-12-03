@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.0] — 2026-12-03
+
 ### Added
 - **`poli clone <org>/<project> [dir]` writes a cloud project's draft into a new folder.** The folder is linked to the project and ready for `poli dev`, with a base per file, so nothing is pushed over the draft. Every path is checked and every file downloaded and verified against the size and SHA-256 the draft lists before the first write; any failure removes what the clone wrote. A project you can only view exits `5`. A clone inside a Poli Page project (the target's parent, or a folder above it, holds a `poli-page.json`) is refused with exit `2`; when that project, or the target, already is this project, it says so and points to `poli sync`.
 - **`poli sync` syncs the folder with its cloud draft once.** `--keep-mine <path...>` and `--take-theirs <path...>` settle conflicts (`poli sync --keep-mine -- <paths>`); a path that is not in conflict exits `2`. `--json` prints `{ synced, conflicts }`. Network errors are retried 4 times (15 s in all), then it exits `3`; Ctrl-C exits `130` (`143` on SIGTERM).
@@ -492,7 +494,8 @@ auth improvements.
 - `poli versions list` / `poli versions download` — manage published versions.
 - `poli thumbnail` — generate page thumbnail images via the cloud API.
 
-[Unreleased]: https://github.com/poli-page/cli/compare/v0.11.0...HEAD
+[Unreleased]: https://github.com/poli-page/cli/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/poli-page/cli/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/poli-page/cli/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/poli-page/cli/compare/v0.9.0...v0.10.0
 [0.1.2]: https://github.com/poli-page/cli/compare/v0.1.1...v0.1.2
