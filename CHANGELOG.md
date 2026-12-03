@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.12.0] - 2026-12-03
+## [0.12.0] — 2026-12-03
 
 ### Added
 - **`poli clone <org>/<project> [dir]` writes a cloud project's draft into a new folder.** The folder is linked to the project and ready for `poli dev`, with a base per file, so nothing is pushed over the draft. Every path is checked and every file downloaded and verified against the size and SHA-256 the draft lists before the first write; any failure removes what the clone wrote. A project you can only view exits `5`. A clone inside a Poli Page project (the target's parent, or a folder above it, holds a `poli-page.json`) is refused with exit `2`; when that project, or the target, already is this project, it says so and points to `poli sync`.
