@@ -1,4 +1,5 @@
-import { readFile, writeFile, mkdir, chmod } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
+import { readFile, mkdir, chmod, open, rename, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
 import { CREDENTIALS_DIR, CREDENTIALS_FILENAME } from './constants.js';
@@ -56,7 +57,12 @@ export async function writeCredentials(
 	);
 }
 
-/** Writes `~/.polipage/<filename>` readable by the user only (dir 0700, file 0600). */
+/**
+ * Writes `~/.polipage/<filename>` readable by the user only (dir 0700, file
+ * 0600), atomically: the content goes into a new file of the same folder,
+ * which then replaces the old one with a rename. A reader sees the old file
+ * or the new one, never a part, and a failed write leaves the old one whole.
+ */
 export async function writePrivateFile(
 	filename: string,
 	content: string,
@@ -64,16 +70,27 @@ export async function writePrivateFile(
 ): Promise<void> {
 	const dir = getCredentialsDir(homeDir);
 	const path = join(dir, filename);
-	// mkdir/writeFile modes only apply on creation and go through the umask:
+	// mkdir/open modes only apply on creation and go through the umask:
 	// chmod both so an existing or umask-widened dir/file ends up 0700/0600.
 	await mkdir(dir, { recursive: true, mode: 0o700 });
 	await chmod(dir, 0o700);
-	// Tighten an existing file before the new content goes in; fail closed if we can't.
-	await chmod(path, 0o600).catch((error: NodeJS.ErrnoException) => {
-		if (error.code !== 'ENOENT') throw error;
-	});
-	await writeFile(path, content, { encoding: 'utf-8', mode: 0o600 });
-	await chmod(path, 0o600);
+	const temp = join(dir, `.${filename}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`);
+	try {
+		// `wx`: a new file, never one that already exists (nor a symlink to one).
+		const handle = await open(temp, 'wx', 0o600);
+		try {
+			// Tightened before the content goes in; fail closed if we can't.
+			await chmod(temp, 0o600);
+			await handle.writeFile(content, 'utf-8');
+			await handle.sync();
+		} finally {
+			await handle.close();
+		}
+		await rename(temp, path);
+	} catch (error) {
+		await unlink(temp).catch(() => {});
+		throw error;
+	}
 }
 
 export async function clearCredentials(homeDir?: string): Promise<void> {
