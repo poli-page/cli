@@ -48,6 +48,13 @@ describe('dev page template', () => {
 		expect(DEV_PAGE_HTML).not.toContain('pageCount');
 	});
 
+	it('lists the conflicts skipped for the session, as text', () => {
+		expect(DEV_PAGE_HTML).toContain('id="paused"');
+		expect(DEV_PAGE_HTML).toContain("pausedList.textContent = state.paused.join(', ');");
+		expect(DEV_PAGE_HTML).toContain('pausedBox.hidden = state.paused.length === 0;');
+		expect(DEV_PAGE_HTML).toMatch(/poli sync --keep-mine/);
+	});
+
 	it('allows its inline script and style by hash, and has no inline code the CSP would block', () => {
 		const hash = (source: string) =>
 			`'sha256-${createHash('sha256').update(source, 'utf8').digest('base64')}'`;

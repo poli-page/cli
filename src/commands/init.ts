@@ -338,7 +338,9 @@ async function runInitStarter(name: string | undefined, opts: InitCommandOptions
 		console.log();
 		console.log(`  ${chalk.bold('Next steps:')}`);
 		console.log(`  ${chalk.cyan(`cd ${name ?? opts.starter}`)}`);
-		console.log(`  ${chalk.cyan('poli watch')}  — live sync of your edits to the cloud draft`);
+		console.log(
+			`  ${chalk.cyan('poli dev --no-preview')}  - live sync of your edits to the cloud draft`
+		);
 		console.log(
 			`  ${chalk.cyan('poli publish --env sandbox')}  — publish the project to the sandbox environment`
 		);

@@ -65,9 +65,8 @@ export function shouldIgnoreProjectPath(relPath: string): boolean {
 }
 
 /**
- * Absolute paths already named by `warnNotAnImage`: `poli watch` and
- * `poli dev` list the project on every sync, and the user needs to read
- * each one once.
+ * Absolute paths already named by `warnNotAnImage`: `poli dev` lists the
+ * project on every sync, and the user needs to read each one once.
  */
 const namedNotImages = new Set<string>();
 
@@ -289,7 +288,7 @@ export interface ProjectSyncerOptions {
 }
 
 /**
- * Local ⇄ cloud-draft synchroniser shared by `poli watch` and `poli dev`.
+ * Local ⇄ cloud-draft synchroniser of `poli dev` (with or without the preview).
  *
  * Every file it sends carries a base from the store (`draft-bases.ts`): the
  * server hash it last agreed on, or `null` for a file the draft must not
@@ -338,6 +337,35 @@ export class SyncConflictError extends DraftConflictError {
 	) {
 		super(
 			`${conflicts.length} file(s) changed in the cloud draft since the last sync.`,
+			undefined,
+			{ error: 'DRAFT_CONFLICT', conflicts }
+		);
+	}
+}
+
+/** `path` as one shell word: quoted when the shell would split or expand it. */
+function shellWord(path: string): string {
+	return /^[\w./@+-]+$/.test(path) ? path : `'${path.replace(/'/g, `'\\''`)}'`;
+}
+
+/**
+ * Conflicts nobody can answer here (no terminal): the paths, and the
+ * `poli sync` commands that settle them either way. Exit code 7.
+ */
+export class UnresolvedConflictsError extends DraftConflictError {
+	constructor(conflicts: Conflict[]) {
+		// Server-supplied paths: one line each, no control character.
+		const paths = conflicts.map((c) => oneLine(c.path));
+		const words = paths.map(shellWord).join(' ');
+		super(
+			[
+				`${paths.length} file(s) changed both here and in the cloud draft since the last sync:`,
+				...paths.map((p) => `  ${p}`),
+				'Keep your version:',
+				`  poli sync --keep-mine ${words}`,
+				"Or take the cloud's:",
+				`  poli sync --take-theirs ${words}`,
+			].join('\n'),
 			undefined,
 			{ error: 'DRAFT_CONFLICT', conflicts }
 		);

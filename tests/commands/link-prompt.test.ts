@@ -15,8 +15,8 @@ vi.mock('@inquirer/prompts', () => ({ confirm: confirmMock, select: selectMock }
 
 const API_URL = 'https://api.poli.page';
 
-// `poli dev` and `poli watch` ask about an unconfirmed link only when someone can answer.
-describe('poli dev / poli watch on a folder whose link is not confirmed', () => {
+// `poli dev`, with or without the preview, asks about an unconfirmed link only when someone can answer.
+describe('poli dev on a folder whose link is not confirmed', () => {
 	let projectDir: string;
 	let fakeHome: string;
 	let savedExitCode: typeof process.exitCode;
@@ -95,8 +95,8 @@ describe('poli dev / poli watch on a folder whose link is not confirmed', () => 
 		return createProgram().parseAsync(['dev', '--no-open'], { from: 'user' });
 	}
 
-	function poliWatch() {
-		return createProgram().parseAsync(['watch'], { from: 'user' });
+	function poliDevNoPreview() {
+		return createProgram().parseAsync(['dev', '--no-preview'], { from: 'user' });
 	}
 
 	it('asks in a terminal, naming the organization and project', async () => {
@@ -133,22 +133,22 @@ describe('poli dev / poli watch on a folder whose link is not confirmed', () => 
 		expect(process.exitCode).toBe(2);
 	});
 
-	it('watch asks in a terminal, and stops when the answer is no', async () => {
+	it('--no-preview asks in a terminal, and stops when the answer is no', async () => {
 		process.stdin.isTTY = true;
 		process.stdout.isTTY = true;
 		confirmMock.mockResolvedValue(false);
 
-		await poliWatch();
+		await poliDevNoPreview();
 
 		expect(confirmMock).toHaveBeenCalledTimes(1);
 		expect(process.exitCode).toBe(1);
 	});
 
-	it('watch refuses with exit 2, without asking, when stdin is not a TTY', async () => {
+	it('--no-preview refuses with exit 2, without asking, when stdin is not a TTY', async () => {
 		process.stdin.isTTY = false as true;
 		process.stdout.isTTY = true;
 
-		await poliWatch();
+		await poliDevNoPreview();
 
 		expect(confirmMock).not.toHaveBeenCalled();
 		expect(process.exitCode).toBe(2);

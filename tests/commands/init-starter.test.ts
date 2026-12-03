@@ -175,7 +175,7 @@ describe('poli init --starter', () => {
 		expect(manifest.templates).toEqual(STARTER_MANIFEST.templates);
 		expect(manifest.fonts).toEqual(STARTER_MANIFEST.fonts);
 		expect(new Set(calls)).toEqual(new Set(['getOrganizations', 'listProjects']));
-		// The user chose this link: dev and watch sync it with no prompt.
+		// The user chose this link: dev syncs it with no prompt.
 		expect(
 			await isLinkConfirmed(
 				result.projectDir,
@@ -680,7 +680,8 @@ describe('poli init --starter: command output', () => {
 			}
 
 			const output = logs.join('\n');
-			expect(output).toContain('poli watch');
+			expect(output).toContain('poli dev --no-preview');
+			expect(output).not.toContain('poli watch');
 			expect(output).toContain('poli publish --env sandbox');
 			expect(output).not.toContain('poli push');
 		});

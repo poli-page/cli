@@ -87,7 +87,7 @@ describe('poli link / unlink', () => {
 			});
 		});
 
-		it('records the link as confirmed, so dev and watch sync with no prompt', async () => {
+		it('records the link as confirmed, so dev syncs with no prompt', async () => {
 			await executeLink({
 				cwd: projectDir,
 				orgSlug: 'acme-corp',

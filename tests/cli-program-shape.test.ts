@@ -138,3 +138,17 @@ describe('cli program shape: clone', () => {
 		expect(cmd.options.map((o) => o.flags)).toContain('--json');
 	});
 });
+
+// `poli dev --no-preview` is the sync loop `poli watch` was: one loop, one command.
+describe('cli program shape: dev replaces watch', () => {
+	it('has no `watch` command', () => {
+		expect(createProgram().commands.map((c) => c.name())).not.toContain('watch');
+		expect(createProgram().helpInformation()).not.toMatch(/^ {2}watch\b/m);
+	});
+
+	it('has `dev --no-preview`', () => {
+		const cmd = findCommand('dev');
+		expect(cmd.options.map((o) => o.flags)).toContain('--no-preview');
+		expect(cmd.opts().preview).toBe(true);
+	});
+});

@@ -119,7 +119,7 @@ export async function executeLink(options: LinkOptions): Promise<void> {
 	};
 
 	await writeManifest(cwd, manifest);
-	// The user chose this link: `poli dev` / `poli watch` sync it without asking.
+	// The user chose this link: `poli dev` syncs it without asking.
 	await recordLink(cwd, projectId, options.homeDir);
 }
 

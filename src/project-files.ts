@@ -2,7 +2,7 @@ import type { ProjectFileEntry } from './api-client.js';
 import { MANIFEST_FILENAME } from './constants.js';
 
 /**
- * The project file set, shared by the draft sync (`poli watch`, `poli dev`)
+ * The project file set, shared by the draft sync (`poli dev`)
  * and `poli publish`. It mirrors the API's classifier: a path outside it is
  * refused with `400 UNSUPPORTED_FILE_TYPE`, which fails the whole request, so
  * the CLI leaves such files out instead of sending them.

@@ -50,7 +50,7 @@ function validateEnvironmentName(name: string | undefined): string {
 	}
 	assertEnvironmentName(
 		name,
-		'`draft` is not an environment: `poli watch` and `poli dev` sync the draft. Publish to an environment such as `sandbox` or `live`.'
+		'`draft` is not an environment: `poli dev` syncs the draft. Publish to an environment such as `sandbox` or `live`.'
 	);
 	return name;
 }

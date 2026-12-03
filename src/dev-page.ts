@@ -93,6 +93,12 @@ export const DEV_PAGE_HTML = `<!doctype html>
 	.dot.ok { background: var(--ok); }
 	.dot.bad { background: var(--danger); }
 	@keyframes pulse { 50% { opacity: 0.25; } }
+	.paused {
+		padding: 6px 16px;
+		background: #fef3c7;
+		color: #92400e;
+		font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace;
+	}
 	.stage { position: relative; flex: 1; min-height: 0; }
 	iframe { width: 100%; height: 100%; border: 0; background: #fff; }
 	.overlay {
@@ -144,6 +150,9 @@ export const DEV_PAGE_HTML = `<!doctype html>
 	<span class="spacer"></span>
 	<span class="status"><span class="dot" id="dot"></span><span id="statusText">connecting…</span></span>
 </header>
+<div class="paused" id="paused" role="status" hidden>
+	Not synced, conflict skipped: <span id="pausedList"></span>. Resolve with <code>poli sync --keep-mine</code> or <code>--take-theirs</code>, or restart poli dev to be asked again.
+</div>
 <div class="stage">
 	<iframe id="frame" src="/pdf" title="Draft PDF"></iframe>
 	<div class="overlay" id="overlay" hidden>
@@ -166,6 +175,8 @@ export const DEV_PAGE_HTML = `<!doctype html>
 	var errMessage = document.getElementById('errMessage');
 	var statusText = document.getElementById('statusText');
 	var dot = document.getElementById('dot');
+	var pausedBox = document.getElementById('paused');
+	var pausedList = document.getElementById('pausedList');
 
 	var stageTitles = ${JSON.stringify(DEV_ERROR_TITLES)};
 
@@ -197,6 +208,9 @@ export const DEV_PAGE_HTML = `<!doctype html>
 		pinBtn.title = state.pinned
 			? 'Pinned to ' + (state.activeTemplate || 'this template') + ' — click to follow the most recently changed template again'
 			: 'Following the most recently changed template — click to freeze this one';
+
+		pausedList.textContent = state.paused.join(', ');
+		pausedBox.hidden = state.paused.length === 0;
 
 		if (state.error) {
 			errTitle.textContent = stageTitles[state.error.stage] || 'Error';

@@ -12,7 +12,7 @@ export interface CloudContext {
 }
 
 /**
- * The project `poli dev` / `poli watch` sync to, once the manifest's ids
+ * The project `poli dev` syncs to, once the manifest's ids
  * agree and the user has confirmed this folder's link.
  */
 export async function resolveCloudContext(options: {

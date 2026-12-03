@@ -6,7 +6,14 @@ import type { ApiClient } from '../api-client.js';
 import { resolveCloudContext } from '../cloud-context.js';
 import { confirmLinkPrompt, type LinkTarget } from '../cloud-link.js';
 import { createFileWatcher, type FileWatcher, type FileWatcherOptions } from '../file-watcher.js';
-import { createProjectSyncer, listProjectFiles } from '../project-sync.js';
+import {
+	createProjectSyncer,
+	listProjectFiles,
+	SyncConflictError,
+	UnresolvedConflictsError,
+	type ProjectSyncOutcome,
+} from '../project-sync.js';
+import { resolveConflicts, type Conflict } from '../draft-files.js';
 import {
 	findTemplate,
 	loadProject,
@@ -15,7 +22,8 @@ import {
 	type TemplateEntry,
 } from '../project-loader.js';
 import type { PoliPageManifest } from '../manifest.js';
-import { errorToExitCode } from '../exit-codes.js';
+import { errorToExitCode, UsageError } from '../exit-codes.js';
+import { oneLine } from '../output.js';
 import {
 	startDevServer,
 	securityHeaders,
@@ -39,13 +47,20 @@ export type DevEventType =
 	| 'rendering'
 	| 'rendered'
 	| 'error'
+	/** Conflicts skipped for this session: those files are not synced. */
+	| 'paused'
 	| 'stopped';
 
 export interface DevEvent {
 	type: DevEventType;
 	message?: string;
 	template?: string;
+	/** `paused`: the skipped paths, sorted. */
+	paths?: string[];
 }
+
+/** The answer to one draft conflict: keep the local file, take the cloud's, or leave it for later. */
+export type ConflictChoice = 'mine' | 'theirs' | 'skip';
 
 export type DevStatus = 'idle' | 'syncing' | 'rendering';
 
@@ -68,9 +83,16 @@ export interface DevState {
 	renderVersion: number;
 	error: DevError | null;
 	lastRenderedAt: string | null;
+	/** Conflicts skipped for this session, sorted: these files are not synced. */
+	paused: string[];
 }
 
 export interface DevOptions {
+	/**
+	 * `false` (`--no-preview`): no server, no browser, no render; the same
+	 * start-up, sync loop and conflict handling. Defaults to true.
+	 */
+	preview?: boolean;
 	cwd?: string;
 	homeDir?: string;
 	apiClient?: ApiClient;
@@ -88,14 +110,42 @@ export interface DevOptions {
 	openFn?: (url: string) => Promise<unknown>;
 	/** Asks before the first sync of an unconfirmed folder; absent, such a folder is refused. */
 	confirmLink?: (target: LinkTarget) => Promise<boolean>;
+	/**
+	 * Asks about one draft conflict. Absent (nobody can answer: no terminal),
+	 * a conflict stops the session with exit 7 and the `poli sync` commands.
+	 */
+	resolveConflict?: (conflict: Conflict) => Promise<ConflictChoice>;
 }
 
 export interface DevSession {
-	readonly url: string;
-	readonly port: number;
+	/** `null` without the preview. */
+	readonly url: string | null;
+	readonly port: number | null;
 	getState(): DevState;
 	/** Resolves once the in-flight sync/render work has settled. */
 	close(): Promise<void>;
+	/**
+	 * Settles once the session has stopped: resolves after `close()`,
+	 * rejects with the error that stopped it (an unresolved conflict).
+	 */
+	readonly done: Promise<void>;
+}
+
+/** The `select` prompt `poli dev` asks a conflict with, in a terminal. */
+export async function conflictPrompt(conflict: Conflict): Promise<ConflictChoice> {
+	const { select } = await import('@inquirer/prompts');
+	const path = oneLine(conflict.path);
+	return select<ConflictChoice>({
+		message:
+			conflict.remoteSha256 === null
+				? `${path} was deleted in the cloud draft and changed here.`
+				: `${path} changed both here and in the cloud draft.`,
+		choices: [
+			{ name: 'Keep mine', value: 'mine' },
+			{ name: "Take the cloud's", value: 'theirs' },
+			{ name: 'Skip for now', value: 'skip' },
+		],
+	});
 }
 
 /**
@@ -210,6 +260,7 @@ export async function startDevSession(
 	options: DevOptions = {}
 ): Promise<DevSession> {
 	const cwd = options.cwd ?? process.cwd();
+	const preview = options.preview !== false;
 	const emit = (event: DevEvent) => options.onEvent?.(event);
 
 	const initial = await loadProject(cwd);
@@ -258,9 +309,10 @@ export async function startDevSession(
 		renderVersion: 0,
 		error: null,
 		lastRenderedAt: null,
+		paused: [],
 	};
 
-	if (templates.length === 0) {
+	if (preview && templates.length === 0) {
 		state.error = {
 			stage: 'project',
 			message: `No templates declared in poli-page.json. Add one with \`poli new <name>\`.`,
@@ -282,6 +334,16 @@ export async function startDevSession(
 	 * even for a batch that was already past the `stopped` check.
 	 */
 	let inflightBatch: Promise<void> = Promise.resolve();
+	/** Conflicts answered "Skip for now": not asked again while they stay open. */
+	const skipped = new Set<string>();
+	/** What stopped the session on its own (a conflict nobody can answer). */
+	let stopError: unknown = null;
+	let settleDone!: (err: unknown) => void;
+	const done = new Promise<void>((resolveDone, rejectDone) => {
+		settleDone = (err) => (err ? rejectDone(err) : resolveDone());
+	});
+	// Settled even when nobody waits on it (a caller that only uses `close()`).
+	done.catch(() => {});
 
 	function broadcast(): void {
 		// During shutdown the SSE responses are being ended — a batch
@@ -302,6 +364,78 @@ export async function startDevSession(
 		signal: options.signal,
 		homeDir: options.homeDir,
 	});
+
+	/**
+	 * Skipped paths stay skipped only while they are still in conflict: one
+	 * settled meanwhile (`poli sync` in another terminal) is asked again if
+	 * it ever conflicts again.
+	 */
+	function refreshPaused(): void {
+		const pausedNow = new Set(syncer.paused());
+		for (const path of skipped) if (!pausedNow.has(path)) skipped.delete(path);
+		state.paused = [...skipped].sort();
+	}
+
+	/**
+	 * One sync, and the conflicts it reports: each one not skipped yet is
+	 * asked (`resolveConflict`), the answers applied (`resolveConflicts`),
+	 * and the sync runs again, until only skipped conflicts are left. An
+	 * answer that could not be applied (the file moved again) comes back as
+	 * a conflict and is asked again. Nobody to ask: `UnresolvedConflictsError`.
+	 */
+	async function syncResolving(
+		first: () => Promise<ProjectSyncOutcome>
+	): Promise<ProjectSyncOutcome> {
+		const changedPaths = new Set<string>();
+		let syncedAt: string | undefined;
+		const merge = (outcome: ProjectSyncOutcome) => {
+			for (const path of outcome.changedPaths) changedPaths.add(path);
+			if (outcome.syncedAt) syncedAt = outcome.syncedAt;
+		};
+		const merged = (): ProjectSyncOutcome => ({
+			changed: changedPaths.size > 0,
+			...(syncedAt ? { syncedAt } : {}),
+			changedPaths: [...changedPaths],
+		});
+
+		for (let attempt = first; ; attempt = () => syncer.sync()) {
+			let open: Conflict[];
+			try {
+				merge(await attempt());
+				return merged();
+			} catch (err) {
+				if (!(err instanceof SyncConflictError)) throw err;
+				merge(err.outcome);
+				open = err.conflicts.filter((c) => !skipped.has(c.path));
+			} finally {
+				refreshPaused();
+			}
+			if (open.length === 0) return merged();
+			if (!options.resolveConflict) throw new UnresolvedConflictsError(open);
+
+			const resolutions: Parameters<typeof resolveConflicts>[3] = [];
+			for (const conflict of open) {
+				if (stopped || options.signal?.aborted) return merged();
+				const choice = await options.resolveConflict(conflict);
+				if (choice === 'skip') skipped.add(conflict.path);
+				else resolutions.push({ ...conflict, choice });
+			}
+			refreshPaused();
+			if (resolutions.length > 0) {
+				const left = new Set(
+					(
+						await resolveConflicts(ctx, cwd, client, resolutions, options.homeDir)
+					).map((c) => c.path)
+				);
+				syncer.resume(resolutions.map((r) => r.path).filter((path) => !left.has(path)));
+			}
+		}
+	}
+
+	/** The status line names the skipped files after every sync that leaves some. */
+	function reportPaused(): void {
+		if (state.paused.length > 0) emit({ type: 'paused', paths: [...state.paused] });
+	}
 
 	/**
 	 * Re-read the manifest so templates added, renamed or removed during
@@ -403,8 +537,18 @@ export async function startDevSession(
 		try {
 			setStatus('syncing');
 			emit({ type: 'syncing' });
-			const outcome = await syncer.sync();
+			const outcome = await syncResolving(() => syncer.sync());
 			syncError = null;
+			reportPaused();
+
+			if (!preview) {
+				if (outcome.changed) {
+					emit({ type: 'synced', message: `${outcome.changedPaths.length} file(s)` });
+				}
+				state.error = null;
+				setStatus('idle');
+				return;
+			}
 
 			if (!(await refreshManifest())) {
 				setStatus('idle');
@@ -425,6 +569,12 @@ export async function startDevSession(
 			await render();
 		} catch (err) {
 			if (options.signal?.aborted) return;
+			if (err instanceof UnresolvedConflictsError) {
+				// Nobody can answer: stop, and let the caller print the commands.
+				stopError = err;
+				void close();
+				return;
+			}
 			syncError = state.error = toDevError('sync', err);
 			emit({ type: 'error', message: state.error.message });
 			setStatus('idle');
@@ -498,19 +648,21 @@ export async function startDevSession(
 	// The server comes up before the first render so the URL is printable
 	// (and the browser openable) immediately: the page shows its
 	// placeholder and follows the first sync/render live over SSE.
-	server = await startDevServer({
-		port: options.port ?? DEFAULT_DEV_PORT,
-		maxPortAttempts: options.maxPortAttempts,
-		handleRequest,
-	});
+	if (preview) {
+		server = await startDevServer({
+			port: options.port ?? DEFAULT_DEV_PORT,
+			maxPortAttempts: options.maxPortAttempts,
+			handleRequest,
+		});
+	}
 
 	emit({
 		type: 'ready',
-		message: server.url,
-		...(state.activeTemplate ? { template: state.activeTemplate } : {}),
+		...(server ? { message: server.url } : {}),
+		...(preview && state.activeTemplate ? { template: state.activeTemplate } : {}),
 	});
 
-	if (options.open !== false) {
+	if (server && options.open !== false) {
 		const opener = options.openFn ?? defaultOpen;
 		try {
 			await opener(server.url);
@@ -526,14 +678,25 @@ export async function startDevSession(
 	try {
 		setStatus('syncing');
 		emit({ type: 'syncing' });
-		await syncer.start();
+		const outcome = await syncResolving(() => syncer.start());
+		reportPaused();
+		if (!preview && outcome.changed) {
+			emit({ type: 'synced', message: `${outcome.changedPaths.length} file(s)` });
+		}
 	} catch (err) {
+		if (err instanceof UnresolvedConflictsError) {
+			// Nobody can answer: nothing was rendered, nothing is watched yet.
+			stopped = true;
+			await server?.close();
+			emit({ type: 'stopped' });
+			throw err;
+		}
 		syncError = state.error = toDevError('sync', err);
 		emit({ type: 'error', message: state.error.message });
 	}
 	state.status = 'idle';
 
-	if (!stopped) {
+	if (preview && !stopped) {
 		await render();
 	}
 
@@ -543,7 +706,7 @@ export async function startDevSession(
 		cwd,
 		debounceMs: options.debounceMs ?? DEFAULT_DEBOUNCE_MS,
 		// The override is outside the file set, yet a save must re-render.
-		extraPaths: options.data ? [resolve(cwd, options.data)] : [],
+		extraPaths: preview && options.data ? [resolve(cwd, options.data)] : [],
 		onBatch: () => {
 			// Chained rather than fire-and-forget so `close()` can await
 			// the batch already in flight. `onBatch` handles its own
@@ -564,6 +727,7 @@ export async function startDevSession(
 			await inflightBatch;
 			await server?.close();
 			emit({ type: 'stopped' });
+			settleDone(stopError);
 		})();
 		return closing;
 	};
@@ -577,10 +741,11 @@ export async function startDevSession(
 	}
 
 	return {
-		url: server.url,
-		port: server.port,
-		getState: () => ({ ...state, templates: [...state.templates] }),
+		url: server?.url ?? null,
+		port: server?.port ?? null,
+		getState: () => ({ ...state, templates: [...state.templates], paused: [...state.paused] }),
 		close,
+		done,
 	};
 }
 
@@ -592,6 +757,8 @@ export async function executeDev(
 	const session = await startDevSession(templateName, options);
 
 	await new Promise<void>((done) => {
+		// The session stopped on its own (an unresolved conflict).
+		session.done.then(done, done);
 		// No signal → the server runs until the process itself is killed.
 		// The CLI action always supplies one (SIGINT / SIGTERM).
 		if (!options.signal) return;
@@ -603,6 +770,8 @@ export async function executeDev(
 	});
 
 	await session.close();
+	// Rejects with what stopped the session, if anything did.
+	await session.done;
 }
 
 function templateNamesOf(manifest: PoliPageManifest): string[] {
@@ -643,6 +812,25 @@ export function parsePort(raw: string): number {
 	return port;
 }
 
+/**
+ * `--no-preview` starts no preview, so the flags that configure one are
+ * mistakes: refused (exit 2) rather than silently ignored.
+ */
+export function checkNoPreviewFlags(
+	template: string | undefined,
+	opts: { port?: string; data?: string; open?: boolean }
+): void {
+	const named: string[] = [];
+	if (template !== undefined) named.push('a template');
+	if (opts.port !== undefined) named.push('--port');
+	if (opts.data !== undefined) named.push('--data');
+	if (opts.open === false) named.push('--no-open');
+	if (named.length === 0) return;
+	throw new UsageError(
+		`--no-preview starts no preview: ${named.join(', ')} only configure${named.length === 1 ? 's' : ''} one. Drop ${named.length === 1 ? 'it' : 'them'}, or drop --no-preview.`
+	);
+}
+
 export function registerDevCommand(program: Command): void {
 	program
 		.command('dev')
@@ -653,19 +841,28 @@ export function registerDevCommand(program: Command): void {
 		.option('-p, --port <n>', `Port to listen on (default: ${DEFAULT_DEV_PORT})`)
 		.option('-d, --data <path>', 'JSON data file (overrides the template mock)')
 		.option('--no-open', 'Do not open the browser on start')
+		.option(
+			'--no-preview',
+			'Only sync each save to the cloud draft: no server, no browser, no render'
+		)
 		.action(async (template: string | undefined, opts) => {
 			const { default: chalk } = await import('chalk');
 			const controller = new AbortController();
 			const stop = () => controller.abort();
 			process.on('SIGINT', stop);
 			process.on('SIGTERM', stop);
+			const preview = opts.preview !== false;
+			// Piped (concurrently, a Procfile) nobody can answer: refuse instead.
+			const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY);
 
 			try {
+				if (!preview) checkNoPreviewFlags(template, opts);
 				await executeDev(template, {
+					preview,
 					signal: controller.signal,
-					// Piped (concurrently, a Procfile) nobody can answer: refuse instead.
-					confirmLink:
-						process.stdin.isTTY && process.stdout.isTTY ? confirmLinkPrompt : undefined,
+					confirmLink: interactive ? confirmLinkPrompt : undefined,
+					// Without a terminal a conflict stops the session with the `poli sync` commands.
+					resolveConflict: interactive ? conflictPrompt : undefined,
 					port: opts.port ? parsePort(opts.port) : undefined,
 					data: opts.data,
 					open: opts.open !== false,
@@ -676,16 +873,31 @@ export function registerDevCommand(program: Command): void {
 						const ts = new Date().toLocaleTimeString();
 						switch (event.type) {
 							case 'ready':
-								console.log(
-									chalk.cyan(`▸ poli dev — ${event.message ?? ''}`) +
-										(event.template ? chalk.dim(` (${event.template})`) : '')
-								);
-								console.log(
-									chalk.dim('  Save a file to re-render. Ctrl-C to stop.')
-								);
+								if (event.message) {
+									console.log(
+										chalk.cyan(`▸ poli dev — ${event.message}`) +
+											(event.template ? chalk.dim(` (${event.template})`) : '')
+									);
+									console.log(
+										chalk.dim('  Save a file to re-render. Ctrl-C to stop.')
+									);
+								} else {
+									console.log(chalk.cyan('▸ poli dev - syncing to the cloud draft'));
+									console.log(chalk.dim('  Save a file to sync it. Ctrl-C to stop.'));
+								}
 								break;
 							case 'syncing':
 								console.log(chalk.dim(`[${ts}] syncing...`));
+								break;
+							case 'synced':
+								console.log(chalk.green(`[${ts}] ✓ synced ${event.message ?? ''}`));
+								break;
+							case 'paused':
+								console.log(
+									chalk.yellow(
+										`[${ts}] ⏸ not synced, conflict skipped: ${(event.paths ?? []).map(oneLine).join(', ')}`
+									)
+								);
 								break;
 							case 'rendered':
 								console.log(
