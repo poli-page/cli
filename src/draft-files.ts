@@ -1,9 +1,24 @@
 import { createHash } from 'node:crypto';
-import type { DraftFile } from './api-client.js';
+import { lstat, readFile, unlink } from 'node:fs/promises';
+import type { ApiClient, DraftConflict, DraftFile } from './api-client.js';
+import type { CloudContext } from './cloud-context.js';
+import { MANIFEST_FILENAME } from './constants.js';
+import { manifestsEquivalent, updateBases, writeBases, type DraftBase } from './draft-bases.js';
 import { ExitCode } from './exit-codes.js';
 import { oneLine } from './output.js';
-import { isAcceptedProjectPath, isPortableProjectPath } from './project-files.js';
-import { assertSafeRelativePath } from './security/paths.js';
+import {
+	isAcceptedProjectPath,
+	isPortableProjectPath,
+	projectFileEncoding,
+} from './project-files.js';
+import { readSyncableFiles, type SyncableFiles } from './project-sync.js';
+import {
+	assertSafeRelativePath,
+	resolveInside,
+	resolveWritable,
+	safeWriteFile,
+} from './security/paths.js';
+import { hashContent } from './sync-engine.js';
 
 /** A draft file that could not be downloaded as listed. Names the path, never the URL. */
 export class DownloadError extends Error {
@@ -206,4 +221,267 @@ export async function downloadDraft(
 		Array.from({ length: Math.min(DOWNLOAD_CONCURRENCY, files.length) }, worker)
 	);
 	return out;
+}
+
+/**
+ * A file the draft and the folder disagree on: `remoteSha256` is the
+ * draft's hash, `null` when the draft has no such file.
+ */
+export type Conflict = DraftConflict;
+
+/**
+ * A path from the server the sync may compare, write or delete: in the
+ * file set and portable, as the sync's own files are. Every write or
+ * delete still goes through `resolveInside` / `resolveWritable`.
+ */
+function isSyncablePath(path: string): boolean {
+	return isAcceptedProjectPath(path) && isPortableProjectPath(path);
+}
+
+/** The hash the sync will see for `bytes` once they are on disk at `path`. */
+function localHashOf(path: string, bytes: Buffer): string {
+	const encoding = projectFileEncoding(path);
+	return hashContent({
+		encoding,
+		content: bytes.toString(encoding === 'base64' ? 'base64' : 'utf-8'),
+	});
+}
+
+function byPath(a: Conflict, b: Conflict): number {
+	return a.path < b.path ? -1 : a.path > b.path ? 1 : 0;
+}
+
+/** `true` when the draft's manifest `file` stores the same as the local `content`. */
+async function sameManifest(
+	file: DraftFile,
+	content: string,
+	relist: () => Promise<DraftFile[]>
+): Promise<boolean> {
+	const bytes = await downloadDraftFile(file, relist);
+	return manifestsEquivalent(content, bytes.toString('utf-8'));
+}
+
+/**
+ * First agreement of a folder that has no bases with the cloud draft
+ * (a folder linked by an older CLI, `poli link --existing`, `poli init
+ * --starter`). A local file with the draft's hash, or a manifest that
+ * stores the same, gets that base; a file only the folder has stays
+ * unbased (sent later with base `null`); a file that differs, or one only
+ * the draft has, is a conflict. Records the bases, sends nothing, and
+ * returns the conflicts sorted by path.
+ */
+export async function reconcileDraft(
+	ctx: CloudContext,
+	cwd: string,
+	client: ApiClient,
+	homeDir?: string
+): Promise<Conflict[]> {
+	// Local first: a file set over the limits fails before any request.
+	const local = await readSyncableFiles(cwd);
+	const list = () => client.listDraftFiles(ctx.session, ctx.orgId, ctx.projectId);
+	const listing = await list();
+	const bases: Record<string, DraftBase> = {};
+	const conflicts: Conflict[] = [];
+	for (const file of listing) {
+		// A path this CLI would never write is not this folder's to settle.
+		if (!isSyncablePath(file.path)) continue;
+		const hash = local.hashes.get(file.path);
+		const same =
+			hash !== undefined &&
+			(hash === file.sha256 ||
+				(file.path === MANIFEST_FILENAME &&
+					(await sameManifest(file, local.contents.get(file.path)!, list))));
+		if (same) bases[file.path] = { server: file.sha256, local: hash };
+		else conflicts.push({ path: file.path, remoteSha256: file.sha256 });
+	}
+	await writeBases(cwd, ctx.projectId, bases, homeDir);
+	return conflicts.sort(byPath);
+}
+
+/**
+ * Settles, without asking, the conflicts of a refused sync that are not
+ * one (decision: same bytes are the same file): the draft already holds the
+ * local bytes (a sync whose answer was lost), the manifest stores the same,
+ * or the file is gone on both sides. Records their bases and returns the
+ * others.
+ */
+export async function settleConflicts(
+	ctx: CloudContext,
+	cwd: string,
+	client: ApiClient,
+	conflicts: Conflict[],
+	local: Pick<SyncableFiles, 'contents' | 'hashes'>,
+	homeDir?: string
+): Promise<Conflict[]> {
+	const list = () => client.listDraftFiles(ctx.session, ctx.orgId, ctx.projectId);
+	let listing: Promise<DraftFile[]> | undefined;
+	const set: Record<string, DraftBase> = {};
+	const remove: string[] = [];
+	const left: Conflict[] = [];
+	for (const conflict of conflicts) {
+		const hash = local.hashes.get(conflict.path);
+		if (conflict.remoteSha256 === null && hash === undefined) {
+			remove.push(conflict.path);
+			continue;
+		}
+		if (hash !== undefined && conflict.remoteSha256 === hash) {
+			set[conflict.path] = { server: hash, local: hash };
+			continue;
+		}
+		if (conflict.path === MANIFEST_FILENAME && hash !== undefined) {
+			const file = (await (listing ??= list())).find(
+				(f) => f.path === conflict.path && f.sha256 === conflict.remoteSha256
+			);
+			if (file && (await sameManifest(file, local.contents.get(file.path)!, list))) {
+				set[file.path] = { server: file.sha256, local: hash };
+				continue;
+			}
+		}
+		left.push(conflict);
+	}
+	if (Object.keys(set).length > 0 || remove.length > 0) {
+		await updateBases(cwd, ctx.projectId, { set, remove }, homeDir);
+	}
+	return left;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+const PAGINATION_KEYS = ['orphanThreshold', 'cssRenderingPrecision'];
+
+/**
+ * The local manifest with the fields the API stores (`manifestProjection`)
+ * taken from the cloud's: `cloud` and every other key stay as they are.
+ */
+function mergeCloudManifest(localText: string | null, serverText: string): string {
+	let server: unknown;
+	try {
+		server = JSON.parse(serverText);
+	} catch {
+		server = undefined;
+	}
+	if (!isRecord(server)) {
+		throw new DownloadError(`The cloud's ${MANIFEST_FILENAME} is not a JSON object.`);
+	}
+	let local: unknown;
+	try {
+		local = localText === null ? undefined : JSON.parse(localText);
+	} catch {
+		local = undefined;
+	}
+	const out: Record<string, unknown> = isRecord(local) ? { ...local } : {};
+
+	const project = isRecord(out.project) ? { ...out.project } : {};
+	const name = isRecord(server.project) ? server.project.name : undefined;
+	if (name === undefined) delete project.name;
+	else project.name = name;
+	out.project = project;
+
+	const engine = isRecord(out.engine) ? { ...out.engine } : {};
+	const pagination = isRecord(engine.paginationOptions) ? { ...engine.paginationOptions } : {};
+	const serverEngine = isRecord(server.engine) ? server.engine : {};
+	const serverPagination = isRecord(serverEngine.paginationOptions)
+		? serverEngine.paginationOptions
+		: {};
+	for (const key of PAGINATION_KEYS) {
+		if (serverPagination[key] === undefined) delete pagination[key];
+		else pagination[key] = serverPagination[key];
+	}
+	if (Object.keys(pagination).length > 0) engine.paginationOptions = pagination;
+	else delete engine.paginationOptions;
+	if (Object.keys(engine).length > 0) out.engine = engine;
+	else delete out.engine;
+
+	for (const key of ['fonts', 'templates']) {
+		if (Array.isArray(server[key])) out[key] = server[key];
+		else delete out[key];
+	}
+	return JSON.stringify(out, null, '\t') + '\n';
+}
+
+async function readLocalText(cwd: string, path: string): Promise<string | null> {
+	try {
+		return await readFile(await resolveWritable(cwd, path), 'utf-8');
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+		throw err;
+	}
+}
+
+/** Deletes a regular file of the project; a symlink or anything else at `path` is left alone. */
+async function removeLocalFile(cwd: string, path: string): Promise<void> {
+	const target = await resolveInside(cwd, path);
+	const stats = await lstat(target).catch(() => null);
+	if (stats?.isFile()) await unlink(target);
+}
+
+/**
+ * Applies the user's choice to each conflict and records both hashes:
+ *
+ * - `mine`: the draft's current hash becomes the base, so the next sync
+ *   sends the local file over it (or, `null`, sends it as new).
+ * - `theirs`: the draft is listed afresh; a file whose hash moved again
+ *   since the conflict is not written and comes back as still in conflict.
+ *   Otherwise the verified download replaces the local file (the manifest
+ *   keeps `cloud` and its client-only keys), or, `null`, the local file is
+ *   deleted.
+ *
+ * Returns the conflicts still open, with the draft's new hash.
+ */
+export async function resolveConflicts(
+	ctx: CloudContext,
+	cwd: string,
+	client: ApiClient,
+	resolutions: Array<{ path: string; choice: 'mine' | 'theirs'; remoteSha256: string | null }>,
+	homeDir?: string
+): Promise<Conflict[]> {
+	for (const { path } of resolutions) {
+		if (!isSyncablePath(path)) {
+			throw new DraftListingError(`This CLI will not write ${quote(path)}.`);
+		}
+	}
+	const list = () => client.listDraftFiles(ctx.session, ctx.orgId, ctx.projectId);
+	let fresh: Map<string, DraftFile> | undefined;
+	const set: Record<string, DraftBase> = {};
+	const remove: string[] = [];
+	const left: Conflict[] = [];
+
+	for (const { path, choice, remoteSha256 } of resolutions) {
+		if (choice === 'mine') {
+			if (remoteSha256 === null) remove.push(path);
+			// `local` is set to the draft's hash too: unless the local bytes
+			// are the draft's, it differs from them, so the next sync sends
+			// the file, with the draft's hash as its base.
+			else set[path] = { server: remoteSha256, local: remoteSha256 };
+			continue;
+		}
+
+		fresh ??= new Map((await list()).map((f) => [f.path, f]));
+		const now = fresh.get(path);
+		if ((now?.sha256 ?? null) !== remoteSha256) {
+			left.push({ path, remoteSha256: now?.sha256 ?? null });
+			continue;
+		}
+		if (!now) {
+			await removeLocalFile(cwd, path);
+			remove.push(path);
+			continue;
+		}
+		const bytes = await downloadDraftFile(now, list);
+		const written =
+			path === MANIFEST_FILENAME
+				? Buffer.from(
+						mergeCloudManifest(await readLocalText(cwd, path), bytes.toString('utf-8'))
+					)
+				: bytes;
+		await safeWriteFile(cwd, path, written);
+		set[path] = { server: now.sha256, local: localHashOf(path, written) };
+	}
+
+	if (!(await updateBases(cwd, ctx.projectId, { set, remove }, homeDir))) {
+		await writeBases(cwd, ctx.projectId, set, homeDir);
+	}
+	return left;
 }

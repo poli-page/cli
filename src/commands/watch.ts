@@ -52,8 +52,16 @@ export async function executeWatch(options: WatchOptions): Promise<void> {
 		confirmLink: options.confirmLink,
 	});
 
-	const syncer = createProjectSyncer({ cwd, client, ctx, signal: options.signal });
-	const tracked = await syncer.prime();
+	const syncer = createProjectSyncer({
+		cwd,
+		client,
+		ctx,
+		signal: options.signal,
+		homeDir: options.homeDir,
+	});
+	// Reconciles a folder with no bases, then sends what changed while stopped.
+	await syncer.start();
+	const tracked = (await listProjectFiles(cwd)).length;
 
 	options.onEvent?.({ type: 'ready', message: `tracking ${tracked} file(s)` });
 

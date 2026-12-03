@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { createHash } from 'node:crypto';
 import { mkdtemp, rm, mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,25 +9,22 @@ import {
 	readAllProjectFiles,
 	shouldIgnoreProjectPath,
 } from '../src/project-sync.js';
-import type { ApiClient, PatchFilesBody } from '../src/api-client.js';
+import { DraftConflictError } from '../src/api-client.js';
 import type { CloudContext } from '../src/cloud-context.js';
+import { readBases, writeBases, type DraftBase } from '../src/draft-bases.js';
 import { createFakeApiClient } from './helpers/fake-api-client.js';
+import { createFakeDraft, type FakeDraft } from './helpers/fake-draft.js';
 
 const ctx: CloudContext = {
 	session: 'sess',
-	orgId: 'org_1',
+	orgId: '0e89d99e-1516-4b48-baa1-f49e660ad1c1',
 	orgSlug: 'acme',
-	projectId: 'proj_1',
+	projectId: '8274f64d-4ea2-4f96-b596-5727a7b17268',
 	projectSlug: 'demo',
 };
 
-function makeClient(bodies: PatchFilesBody[]): ApiClient {
-	return createFakeApiClient({
-		patchFiles: async (_session, _orgId, _projectId, body) => {
-			bodies.push(body);
-			return { syncedAt: '2026-09-01T10:00:00.000Z' };
-		},
-	});
+function hex(content: string | Buffer): string {
+	return createHash('sha256').update(Buffer.from(content)).digest('hex');
 }
 
 describe('shouldIgnoreProjectPath', () => {
@@ -64,17 +62,49 @@ describe('shouldIgnoreProjectPath', () => {
 
 describe('createProjectSyncer', () => {
 	let dir: string;
+	let home: string;
 
 	beforeEach(async () => {
 		dir = await mkdtemp(join(tmpdir(), 'poli-sync-'));
+		home = await mkdtemp(join(tmpdir(), 'poli-home-'));
 		await mkdir(join(dir, 'templates', 'invoice'), { recursive: true });
 		await writeFile(join(dir, 'templates', 'invoice', 'invoice.html'), '<h1>v1</h1>');
 		await writeFile(join(dir, 'tailwind.css'), 'body{}');
 	});
 
 	afterEach(async () => {
+		vi.unstubAllGlobals();
 		await rm(dir, { recursive: true, force: true });
+		await rm(home, { recursive: true, force: true });
 	});
+
+	/** A draft holding `initial`, and a syncer of `dir` against it. */
+	function setup(
+		initial: Record<string, string | Buffer> = {},
+		onNonPortable?: (p: string) => void
+	) {
+		const draft = createFakeDraft(initial);
+		vi.stubGlobal('fetch', draft.fetch);
+		const client = createFakeApiClient(draft.api);
+		const syncer = createProjectSyncer({ cwd: dir, client, ctx, homeDir: home, onNonPortable });
+		return { draft, client, syncer };
+	}
+
+	/**
+	 * Bases as a sync of the current files would leave them. The draft holds
+	 * `server <path>` for each file it does not hold yet, so a file the test
+	 * put in the draft differs from its base.
+	 */
+	async function baseEverything(draft: FakeDraft): Promise<Record<string, DraftBase>> {
+		const files: Record<string, DraftBase> = {};
+		for (const [path, content] of await readAllProjectFiles(dir)) {
+			const server = `server ${path}`;
+			if (!draft.files.has(path)) draft.files.set(path, Buffer.from(server));
+			files[path] = { server: hex(server), local: hex(content) };
+		}
+		await writeBases(dir, ctx.projectId, files, home);
+		return files;
+	}
 
 	it('reads every syncable file with POSIX paths', async () => {
 		const files = await readAllProjectFiles(dir);
@@ -84,60 +114,172 @@ describe('createProjectSyncer', () => {
 		]);
 	});
 
-	it('prime() takes a snapshot without pushing anything', async () => {
-		const bodies: PatchFilesBody[] = [];
-		const syncer = createProjectSyncer({ cwd: dir, client: makeClient(bodies), ctx });
+	it('start() reconciles a folder with no bases and sends nothing the draft already has', async () => {
+		const { draft, syncer } = setup({
+			'templates/invoice/invoice.html': '<h1>v1</h1>',
+			'tailwind.css': 'body{}',
+		});
 
-		expect(await syncer.prime()).toBe(2);
-		expect(bodies).toHaveLength(0);
-		expect(syncer.trackedCount).toBe(2);
-	});
-
-	it('sync() pushes only the delta and reports the changed paths', async () => {
-		const bodies: PatchFilesBody[] = [];
-		const syncer = createProjectSyncer({ cwd: dir, client: makeClient(bodies), ctx });
-		await syncer.prime();
-
-		const unchanged = await syncer.sync();
-		expect(unchanged.changed).toBe(false);
-		expect(bodies).toHaveLength(0);
-
-		await writeFile(join(dir, 'templates', 'invoice', 'invoice.html'), '<h1>v2</h1>');
-		await writeFile(join(dir, 'templates', 'invoice', 'notes.json'), '{}');
-		const changed = await syncer.sync();
-
-		expect(changed.changed).toBe(true);
-		expect(changed.syncedAt).toBe('2026-09-01T10:00:00.000Z');
-		expect(changed.changedPaths.sort()).toEqual([
+		expect(await syncer.start()).toEqual({ changed: false, changedPaths: [] });
+		expect(draft.bodies).toHaveLength(0);
+		expect(Object.keys((await readBases(dir, ctx.projectId, home))!).sort()).toEqual([
+			'tailwind.css',
 			'templates/invoice/invoice.html',
-			'templates/invoice/notes.json',
-		]);
-		expect(bodies).toHaveLength(1);
-		expect(bodies[0].added).toEqual([
-			{ path: 'templates/invoice/notes.json', encoding: 'utf8', content: '{}' },
-		]);
-		expect(bodies[0].modified).toEqual([
-			{ path: 'templates/invoice/invoice.html', encoding: 'utf8', content: '<h1>v2</h1>' },
 		]);
 	});
 
-	it('sync() sends an added binary asset as base64 with its encoding', async () => {
-		const bodies: PatchFilesBody[] = [];
-		const syncer = createProjectSyncer({ cwd: dir, client: makeClient(bodies), ctx });
-		await syncer.prime();
+	it('start() sends the files changed since the stored local hashes', async () => {
+		const { draft, syncer } = setup();
+		const bases = await baseEverything(draft);
+		await writeFile(join(dir, 'tailwind.css'), 'body{color:red}');
 
+		const outcome = await syncer.start();
+
+		expect(outcome.changedPaths).toEqual(['tailwind.css']);
+		expect(draft.bodies).toHaveLength(1);
+		expect(draft.bodies[0]!.modified).toEqual([
+			{
+				path: 'tailwind.css',
+				encoding: 'utf8',
+				content: 'body{color:red}',
+				baseSha256: bases['tailwind.css']!.server,
+			},
+		]);
+	});
+
+	it('sends stored bases and null for new files', async () => {
+		const { draft, syncer } = setup();
+		const bases = await baseEverything(draft);
+		await writeFile(join(dir, 'templates', 'invoice', 'invoice.html'), '<h1>v2</h1>');
+		await writeFile(join(dir, 'templates', 'invoice', 'invoice.json'), '{}');
 		const bytes = Buffer.from([0x00, 0x01, 0x00, 0x00, 0xff]);
 		await mkdir(join(dir, 'assets', 'fonts'), { recursive: true });
 		await writeFile(join(dir, 'assets', 'fonts', 'inter.ttf'), bytes);
-		await syncer.sync();
 
-		expect(bodies[0].added).toEqual([
+		const outcome = await syncer.sync();
+
+		expect(outcome.changed).toBe(true);
+		expect(outcome.syncedAt).toBe('2026-12-03T10:00:00.000Z');
+		expect(outcome.changedPaths.sort()).toEqual([
+			'assets/fonts/inter.ttf',
+			'templates/invoice/invoice.html',
+			'templates/invoice/invoice.json',
+		]);
+		expect(draft.bodies).toHaveLength(1);
+		expect(draft.bodies[0]!.added).toEqual([
 			{
 				path: 'assets/fonts/inter.ttf',
 				encoding: 'base64',
 				content: bytes.toString('base64'),
+				baseSha256: null,
+			},
+			{ path: 'templates/invoice/invoice.json', encoding: 'utf8', content: '{}', baseSha256: null },
+		]);
+		expect(draft.bodies[0]!.modified).toEqual([
+			{
+				path: 'templates/invoice/invoice.html',
+				encoding: 'utf8',
+				content: '<h1>v2</h1>',
+				baseSha256: bases['templates/invoice/invoice.html']!.server,
 			},
 		]);
+		expect(draft.bodies[0]!.deleted).toEqual([]);
+	});
+
+	it('sends deletions with their base', async () => {
+		const { draft, syncer } = setup();
+		const bases = await baseEverything(draft);
+		await rm(join(dir, 'tailwind.css'));
+		const outcome = await syncer.sync();
+
+		expect(outcome.changedPaths).toEqual(['tailwind.css']);
+		expect(draft.bodies[0]!.deleted).toEqual([
+			{ path: 'tailwind.css', baseSha256: bases['tailwind.css']!.server },
+		]);
+	});
+
+	it("stores the answer's hashes", async () => {
+		const { draft, syncer } = setup();
+		await baseEverything(draft);
+		await writeFile(join(dir, 'templates', 'invoice', 'invoice.html'), '<h1>v2</h1>');
+		await rm(join(dir, 'tailwind.css'));
+
+		await syncer.sync();
+
+		expect(await readBases(dir, ctx.projectId, home)).toEqual({
+			'templates/invoice/invoice.html': { server: hex('<h1>v2</h1>'), local: hex('<h1>v2</h1>') },
+		});
+		// The bases are current: nothing is left to send.
+		expect((await syncer.sync()).changed).toBe(false);
+	});
+
+	it('forgets the bases when the answer has no hashes, so the next sync reconciles', async () => {
+		const { draft, syncer } = setup();
+		await baseEverything(draft);
+		draft.legacyAnswers = true;
+		await writeFile(join(dir, 'tailwind.css'), 'body{color:red}');
+
+		await syncer.sync();
+
+		expect(await readBases(dir, ctx.projectId, home)).toBeNull();
+	});
+
+	it('pauses conflicting paths and syncs the others next time', async () => {
+		const { draft, syncer } = setup({ 'templates/invoice/invoice.html': '<h1>theirs</h1>' });
+		await baseEverything(draft);
+		await writeFile(join(dir, 'templates', 'invoice', 'invoice.html'), '<h1>mine</h1>');
+		await writeFile(join(dir, 'tailwind.css'), 'body{color:red}');
+
+		const err = await syncer.sync().catch((e: unknown) => e);
+
+		expect(err).toBeInstanceOf(DraftConflictError);
+		expect((err as DraftConflictError).conflicts).toEqual([
+			{ path: 'templates/invoice/invoice.html', remoteSha256: hex('<h1>theirs</h1>') },
+		]);
+		expect(syncer.paused()).toEqual(['templates/invoice/invoice.html']);
+
+		const next = await syncer.sync();
+		expect(next.changedPaths).toEqual(['tailwind.css']);
+		expect(draft.bodies[1]!.modified.map((e) => e.path)).toEqual(['tailwind.css']);
+		expect(draft.files.get('templates/invoice/invoice.html')!.toString()).toBe('<h1>theirs</h1>');
+
+		syncer.resume(['templates/invoice/invoice.html']);
+		expect(syncer.paused()).toEqual([]);
+		await expect(syncer.sync()).rejects.toBeInstanceOf(DraftConflictError);
+	});
+
+	it('drops a conflict whose remote hash equals the local file', async () => {
+		// The server wrote the last sync, but the answer never reached the client.
+		const { draft, syncer } = setup({ 'templates/invoice/invoice.html': '<h1>v2</h1>' });
+		await baseEverything(draft);
+		await writeFile(join(dir, 'templates', 'invoice', 'invoice.html'), '<h1>v2</h1>');
+		await writeFile(join(dir, 'tailwind.css'), 'body{color:red}');
+
+		const outcome = await syncer.sync();
+
+		expect(syncer.paused()).toEqual([]);
+		expect(outcome.changedPaths).toEqual(['tailwind.css']);
+		expect(draft.files.get('tailwind.css')!.toString()).toBe('body{color:red}');
+		expect((await readBases(dir, ctx.projectId, home))!['templates/invoice/invoice.html']).toEqual(
+			{ server: hex('<h1>v2</h1>'), local: hex('<h1>v2</h1>') }
+		);
+	});
+
+	it('leaves a non-portable file out of the sync and names it once', async () => {
+		const named: string[] = [];
+		const { draft, syncer } = setup({}, (p) => named.push(p));
+		await baseEverything(draft);
+		await mkdir(join(dir, 'templates', 'con'), { recursive: true });
+		await writeFile(join(dir, 'templates', 'con', 'con.html'), '<p/>');
+
+		expect((await syncer.sync()).changed).toBe(false);
+		await writeFile(join(dir, 'tailwind.css'), 'body{color:red}');
+		await syncer.sync();
+
+		expect(named).toEqual(['templates/con/con.html']);
+		expect(draft.bodies).toHaveLength(1);
+		expect(draft.bodies[0]!.added).toEqual([]);
+		expect(draft.bodies[0]!.deleted).toEqual([]);
 	});
 
 	it('skips files outside the accepted file set', async () => {
@@ -185,53 +327,6 @@ describe('createProjectSyncer', () => {
 		} finally {
 			warn.mockRestore();
 		}
-	});
-
-	it('syncAll() pushes the whole tree as modified and reseeds the snapshot', async () => {
-		const bodies: PatchFilesBody[] = [];
-		const syncer = createProjectSyncer({ cwd: dir, client: makeClient(bodies), ctx });
-
-		const outcome = await syncer.syncAll();
-		expect(outcome.changed).toBe(true);
-		expect(bodies).toHaveLength(1);
-		expect(bodies[0].added).toEqual([]);
-		expect(bodies[0].deleted).toEqual([]);
-		expect(bodies[0].modified).toEqual([
-			{ path: 'tailwind.css', encoding: 'utf8', content: 'body{}' },
-			{ path: 'templates/invoice/invoice.html', encoding: 'utf8', content: '<h1>v1</h1>' },
-		]);
-
-		// The snapshot is now current: an immediate delta sync is a no-op.
-		const following = await syncer.sync();
-		expect(following.changed).toBe(false);
-		expect(bodies).toHaveLength(1);
-	});
-
-	it('base64-encodes binary assets on the wire', async () => {
-		const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x80, 0x00, 0xab]);
-		await mkdir(join(dir, 'assets', 'images'), { recursive: true });
-		await writeFile(join(dir, 'assets', 'images', 'logo.png'), bytes);
-
-		const bodies: PatchFilesBody[] = [];
-		const syncer = createProjectSyncer({ cwd: dir, client: makeClient(bodies), ctx });
-		await syncer.syncAll();
-
-		const entry = bodies[0].modified.find((e) => e.path === 'assets/images/logo.png');
-		expect(entry).toBeDefined();
-		expect(entry!.encoding).toBe('base64');
-		expect(Buffer.from(entry!.content, 'base64').equals(bytes)).toBe(true);
-	});
-
-	it('reports deletions', async () => {
-		const bodies: PatchFilesBody[] = [];
-		const syncer = createProjectSyncer({ cwd: dir, client: makeClient(bodies), ctx });
-		await syncer.prime();
-
-		await rm(join(dir, 'tailwind.css'));
-		const outcome = await syncer.sync();
-
-		expect(outcome.changedPaths).toEqual(['tailwind.css']);
-		expect(bodies[0].deleted).toEqual(['tailwind.css']);
 	});
 });
 

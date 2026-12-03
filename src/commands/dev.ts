@@ -295,7 +295,13 @@ export async function startDevSession(
 		broadcast();
 	}
 
-	const syncer = createProjectSyncer({ cwd, client, ctx, signal: options.signal });
+	const syncer = createProjectSyncer({
+		cwd,
+		client,
+		ctx,
+		signal: options.signal,
+		homeDir: options.homeDir,
+	});
 
 	/**
 	 * Re-read the manifest so templates added, renamed or removed during
@@ -514,14 +520,13 @@ export async function startDevSession(
 		}
 	}
 
-	// Snapshot the tree, then push all of it so the cloud draft matches
-	// the working copy before the very first render. Without it, run #1
-	// would render whatever the draft happened to contain.
-	await syncer.prime();
+	// Reconcile a folder with no bases, then send the files changed since
+	// the last sync (while `poli dev` was stopped too), so the first render
+	// reflects the local files without overwriting anyone's change.
 	try {
 		setStatus('syncing');
 		emit({ type: 'syncing' });
-		await syncer.syncAll();
+		await syncer.start();
 	} catch (err) {
 		syncError = state.error = toDevError('sync', err);
 		emit({ type: 'error', message: state.error.message });
@@ -533,7 +538,7 @@ export async function startDevSession(
 	}
 
 	// Only now start watching: a batch arriving mid-bootstrap would race
-	// the initial full sync.
+	// the start-up sync.
 	const watcher = (options.watcherFactory ?? createFileWatcher)({
 		cwd,
 		debounceMs: options.debounceMs ?? DEFAULT_DEBOUNCE_MS,

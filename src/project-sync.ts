@@ -1,20 +1,22 @@
 import { constants, type Stats } from 'node:fs';
 import { lstat, open, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { ApiClient, PatchFilesBody } from './api-client.js';
+import { DraftConflictError, type ApiClient, type PatchFilesBody } from './api-client.js';
 import type { CloudContext } from './cloud-context.js';
 import { MANIFEST_FILENAME } from './constants.js';
+import { forgetBases, readBases, updateBases, type DraftBase } from './draft-bases.js';
+import { reconcileDraft, settleConflicts, type Conflict } from './draft-files.js';
 import { UsageError } from './exit-codes.js';
 import { oneLine } from './output.js';
 import {
 	IMAGE_EXTENSIONS,
 	isAcceptedProjectPath,
 	isImageFolderPath,
+	isPortableProjectPath,
 	projectFileEncoding,
-	toProjectFileEntries,
 	toProjectFileEntry,
 } from './project-files.js';
-import { computeDelta, hashContent, syncWithRetry } from './sync-engine.js';
+import { hashContent, syncWithRetry } from './sync-engine.js';
 
 export const IGNORED_DIRECTORY_NAMES = new Set(['node_modules', '.git', 'output', 'dist', '.poli']);
 
@@ -226,8 +228,34 @@ export async function readAllProjectFiles(cwd: string): Promise<Map<string, stri
 	return out;
 }
 
+/** Local project files the sync may send, with their byte hashes. */
+export interface SyncableFiles {
+	/** Content as `readAllProjectFiles` encodes it. */
+	contents: Map<string, string>;
+	/** SHA-256 of each file's bytes. */
+	hashes: Map<string, string>;
+	/** Files of the set no OS-portable draft path can hold: never sent, never deleted. */
+	nonPortable: string[];
+}
+
+/** `readAllProjectFiles` split into what the sync may send and what it leaves alone. */
+export async function readSyncableFiles(cwd: string): Promise<SyncableFiles> {
+	const contents = new Map<string, string>();
+	const hashes = new Map<string, string>();
+	const nonPortable: string[] = [];
+	for (const [path, content] of await readAllProjectFiles(cwd)) {
+		if (!isPortableProjectPath(path)) {
+			nonPortable.push(path);
+			continue;
+		}
+		contents.set(path, content);
+		hashes.set(path, hashContent(toProjectFileEntry(path, content)));
+	}
+	return { contents, hashes, nonPortable };
+}
+
 export interface ProjectSyncOutcome {
-	/** `false` when the on-disk content was byte-identical to the snapshot. */
+	/** `false` when no local file changed since the stored bases. */
 	changed: boolean;
 	syncedAt?: string;
 	/** Project-relative POSIX paths touched by this sync (added + modified + deleted). */
@@ -239,108 +267,188 @@ export interface ProjectSyncerOptions {
 	client: ApiClient;
 	ctx: CloudContext;
 	signal?: AbortSignal;
+	/** Where the base store lives (`~/.polipage`); tests point it elsewhere. */
+	homeDir?: string;
+	/**
+	 * Called once per file and syncer for a local file whose path no other OS
+	 * could write: it is neither sent nor deleted. Defaults to a warning.
+	 */
+	onNonPortable?: (path: string) => void;
 }
 
 /**
- * Stateful local ⇄ cloud-draft synchroniser shared by `poli watch` and
- * `poli dev`.
+ * Local ⇄ cloud-draft synchroniser shared by `poli watch` and `poli dev`.
  *
- * It owns the SHA-256 snapshot of the working tree; `sync()` diffs the
- * current tree against that snapshot and pushes only the delta through
- * `PATCH /files`, retrying transient failures via `syncWithRetry`.
+ * Every file it sends carries a base from the store (`draft-bases.ts`): the
+ * server hash it last agreed on, or `null` for a file the draft must not
+ * have. The API refuses the whole sync (`409 DRAFT_CONFLICT`) when one base
+ * is stale, so another person's change in the draft is never overwritten.
+ * A folder with no bases is reconciled with the draft first; nothing is
+ * ever sent without them.
  */
 export interface ProjectSyncer {
-	/** Number of files in the current snapshot. */
-	readonly trackedCount: number;
-	/** Take the initial snapshot without pushing anything. */
-	prime(): Promise<number>;
-	/** Push the delta between the snapshot and the working tree. */
-	sync(): Promise<ProjectSyncOutcome>;
 	/**
-	 * Push the whole working tree as `modified`, regardless of the
-	 * snapshot. Used at `poli dev` start-up so the first render reflects
-	 * the local files rather than whatever the draft happened to hold.
+	 * Start-up: reconcile when the folder has no bases, then one sync of the
+	 * files changed since the stored local hashes. Throws `DraftConflictError`
+	 * with every conflict found, after syncing the other files.
 	 */
-	syncAll(): Promise<ProjectSyncOutcome>;
+	start(): Promise<ProjectSyncOutcome>;
+	/**
+	 * Send the files changed since the stored local hashes, except paused
+	 * ones, then store the answer's hashes. On a conflict, nothing is
+	 * written: the conflicting paths are paused, the error rethrown, and the
+	 * next sync sends the others.
+	 */
+	sync(): Promise<ProjectSyncOutcome>;
+	/** Paths left out of every sync until resumed, sorted. */
+	paused(): string[];
+	/** Puts paths back into the sync, once their conflict is resolved. */
+	resume(paths: string[]): void;
+}
+
+/** Conflicts settled silently in a row before the sync gives up on retrying. */
+const MAX_SETTLE_ROUNDS = 3;
+
+function conflictError(conflicts: Conflict[]): DraftConflictError {
+	return new DraftConflictError(
+		`${conflicts.length} file(s) changed in the cloud draft since the last sync.`,
+		undefined,
+		{ error: 'DRAFT_CONFLICT', conflicts }
+	);
+}
+
+function byPath(a: { path: string }, b: { path: string }): number {
+	return a.path < b.path ? -1 : a.path > b.path ? 1 : 0;
 }
 
 export function createProjectSyncer(options: ProjectSyncerOptions): ProjectSyncer {
-	let hashes = new Map<string, string>();
+	const { cwd, client, ctx, homeDir } = options;
+	const pausedPaths = new Set<string>();
+	const namedNonPortable = new Set<string>();
+	const onNonPortable =
+		options.onNonPortable ??
+		((path: string) =>
+			console.warn(
+				`⚠ ${oneLine(path)} has a name some systems cannot hold; it is left out of the sync. ` +
+					'Rename it to sync it.'
+			));
 
-	async function push(
-		body: PatchFilesBody,
-		newHashes: Map<string, string>
+	function pause(conflicts: Conflict[]): void {
+		for (const { path } of conflicts) pausedPaths.add(path);
+	}
+
+	/** The stored bases; a folder with none is reconciled first, its conflicts paused and returned. */
+	async function loadBases(): Promise<{
+		bases: Record<string, DraftBase>;
+		conflicts: Conflict[];
+	}> {
+		const stored = await readBases(cwd, ctx.projectId, homeDir);
+		if (stored) return { bases: stored, conflicts: [] };
+		const conflicts = await reconcileDraft(ctx, cwd, client, homeDir);
+		pause(conflicts);
+		const bases = await readBases(cwd, ctx.projectId, homeDir);
+		// `reconcileDraft` has just written them: gone means another process
+		// forgot them meanwhile. Never send without bases.
+		if (!bases) throw new Error('The draft bases of this folder could not be recorded.');
+		return { bases, conflicts };
+	}
+
+	/** One request: what changed since `bases`, minus paused paths. */
+	async function syncOnce(
+		bases: Record<string, DraftBase>,
+		local: SyncableFiles
 	): Promise<ProjectSyncOutcome> {
+		const body: PatchFilesBody = { added: [], modified: [], deleted: [] };
+		const sentHashes = new Map<string, string>();
+		for (const [path, hash] of local.hashes) {
+			if (pausedPaths.has(path)) continue;
+			const base = bases[path];
+			if (base && base.local === hash) continue;
+			const entry = {
+				...toProjectFileEntry(path, local.contents.get(path)!),
+				baseSha256: base ? base.server : null,
+			};
+			(base ? body.modified : body.added).push(entry);
+			sentHashes.set(path, hash);
+		}
+		const nonPortable = new Set(local.nonPortable);
+		for (const path of Object.keys(bases).sort()) {
+			if (local.hashes.has(path) || nonPortable.has(path) || pausedPaths.has(path)) continue;
+			body.deleted.push({ path, baseSha256: bases[path]!.server });
+		}
+		body.added.sort(byPath);
+		body.modified.sort(byPath);
+
+		if (body.added.length === 0 && body.modified.length === 0 && body.deleted.length === 0) {
+			return { changed: false, changedPaths: [] };
+		}
+
 		const result = await syncWithRetry({
-			syncFn: () =>
-				options.client.patchFiles(
-					options.ctx.session,
-					options.ctx.orgId,
-					options.ctx.projectId,
-					body
-				),
+			syncFn: () => client.patchFiles(ctx.session, ctx.orgId, ctx.projectId, body),
 			signal: options.signal,
 		});
-		hashes = newHashes;
+
+		const deleted = body.deleted.map((d) => (typeof d === 'string' ? d : d.path));
+		const answered = new Map(result.files.map((f) => [f.path, f.sha256]));
+		if ([...sentHashes.keys()].some((path) => !answered.has(path))) {
+			// An API from before the bases answers no hashes: guessing them
+			// would turn a later change of someone else into an overwrite.
+			// Without bases, the next sync reconciles.
+			await forgetBases(cwd, ctx.projectId, homeDir);
+		} else {
+			const set: Record<string, DraftBase> = {};
+			for (const [path, hash] of sentHashes) {
+				set[path] = { server: answered.get(path)!, local: hash };
+			}
+			await updateBases(cwd, ctx.projectId, { set, remove: deleted }, homeDir);
+		}
+
 		return {
 			changed: true,
 			syncedAt: result.syncedAt,
-			changedPaths: [
-				...body.added.map((e) => e.path),
-				...body.modified.map((e) => e.path),
-				...body.deleted.map((d) => (typeof d === 'string' ? d : d.path)),
-			],
+			changedPaths: [...sentHashes.keys(), ...deleted],
 		};
 	}
 
+	async function sync(): Promise<ProjectSyncOutcome> {
+		const loaded = await loadBases();
+		let bases = loaded.bases;
+		for (let round = 1; ; round++) {
+			const local = await readSyncableFiles(cwd);
+			for (const path of local.nonPortable) {
+				if (namedNonPortable.has(path)) continue;
+				namedNonPortable.add(path);
+				onNonPortable(path);
+			}
+			let outcome: ProjectSyncOutcome;
+			try {
+				outcome = await syncOnce(bases, local);
+			} catch (err) {
+				if (!(err instanceof DraftConflictError)) throw err;
+				const left = await settleConflicts(ctx, cwd, client, err.conflicts, local, homeDir);
+				if (left.length > 0 || round === MAX_SETTLE_ROUNDS) {
+					const reported = left.length > 0 ? left : err.conflicts;
+					pause(reported);
+					throw conflictError([...loaded.conflicts, ...reported].sort(byPath));
+				}
+				// Each conflict was this folder's own change already in the
+				// draft (a sync whose answer was lost): send the rest now.
+				bases = (await loadBases()).bases;
+				continue;
+			}
+			if (loaded.conflicts.length > 0) throw conflictError(loaded.conflicts);
+			return outcome;
+		}
+	}
+
 	return {
-		get trackedCount() {
-			return hashes.size;
+		start: sync,
+		sync,
+		paused() {
+			return [...pausedPaths].sort();
 		},
-
-		async prime() {
-			const files = await readAllProjectFiles(options.cwd);
-			const next = new Map<string, string>();
-			for (const [path, content] of files) {
-				next.set(path, hashContent(toProjectFileEntry(path, content)));
-			}
-			hashes = next;
-			return hashes.size;
-		},
-
-		async sync() {
-			const newFiles = await readAllProjectFiles(options.cwd);
-			const delta = computeDelta(hashes, newFiles);
-
-			if (
-				delta.added.length === 0 &&
-				delta.modified.length === 0 &&
-				delta.deleted.length === 0
-			) {
-				hashes = delta.newHashes;
-				return { changed: false, changedPaths: [] };
-			}
-
-			return push(
-				{ added: delta.added, modified: delta.modified, deleted: delta.deleted },
-				delta.newHashes
-			);
-		},
-
-		async syncAll() {
-			const newFiles = await readAllProjectFiles(options.cwd);
-			const newHashes = new Map<string, string>();
-			for (const [path, content] of newFiles) {
-				newHashes.set(path, hashContent(toProjectFileEntry(path, content)));
-			}
-			const modified = toProjectFileEntries(newFiles);
-
-			if (modified.length === 0) {
-				hashes = newHashes;
-				return { changed: false, changedPaths: [] };
-			}
-
-			return push({ added: [], modified, deleted: [] }, newHashes);
+		resume(paths) {
+			for (const path of paths) pausedPaths.delete(path);
 		},
 	};
 }

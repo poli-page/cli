@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtemp, rm, writeFile, mkdir, readFile, realpath, stat } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { executeWatch, type WatchEvent } from '../../src/commands/watch.js';
@@ -14,8 +15,18 @@ import type { FileWatcher, FileWatcherOptions } from '../../src/file-watcher.js'
 import { MANIFEST_FILENAME } from '../../src/constants.js';
 import { createFakeApiClient } from '../helpers/fake-api-client.js';
 import { plantImagesOverTotalLimit } from '../helpers/over-limit-project.js';
+import { createFakeDraft, mirrorFolder, withFakeDraft } from '../helpers/fake-draft.js';
 
+/** The folder the stub's draft mirrors, set per test. */
+let draftFolder: string;
+
+/**
+ * The draft holds the folder's files as they are when the watch starts
+ * (its first listing), so the start-up sync sends nothing.
+ */
 function makeStubClient(overrides: Partial<ApiClient> = {}): ApiClient {
+	const draft = createFakeDraft();
+	let mirrored = false;
 	return createFakeApiClient({
 		getOrganizations: async () => [
 			{ id: '0e89d99e-1516-4b48-baa1-f49e660ad1c1', name: 'Acme', slug: 'acme' },
@@ -23,7 +34,12 @@ function makeStubClient(overrides: Partial<ApiClient> = {}): ApiClient {
 		listProjects: async () => [
 			{ id: '8274f64d-4ea2-4f96-b596-5727a7b17268', name: 'Invoices', slug: 'invoices' },
 		],
-		...overrides,
+		...withFakeDraft(draft, overrides),
+		listDraftFiles: async (...args) => {
+			if (!mirrored) await mirrorFolder(draft, draftFolder);
+			mirrored = true;
+			return draft.api.listDraftFiles(...args);
+		},
 	});
 }
 
@@ -108,6 +124,7 @@ describe('executeWatch', () => {
 
 	beforeEach(async () => {
 		tempDir = await mkdtemp(join(tmpdir(), 'poli-watch-'));
+		draftFolder = tempDir;
 		fakeHome = await mkdtemp(join(tmpdir(), 'poli-watch-home-'));
 	});
 
@@ -520,6 +537,7 @@ describe('executeWatch', () => {
 				path: 'templates/inv/inv.html',
 				encoding: 'utf8',
 				content: '<h1>v2 — éléphant</h1>',
+				baseSha256: createHash('sha256').update('<h1>v1</h1>').digest('hex'),
 			});
 
 			controller.abort();

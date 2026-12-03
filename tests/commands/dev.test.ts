@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { createHash } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import { mkdtemp, rm, writeFile, mkdir, utimes } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -20,6 +21,7 @@ import { readManifest, writeManifest } from '../../src/manifest.js';
 import { setupTemplate } from '../helpers/setup-template.js';
 import { createFakeApiClient } from '../helpers/fake-api-client.js';
 import { plantImagesOverTotalLimit } from '../helpers/over-limit-project.js';
+import { createFakeDraft, withFakeDraft } from '../helpers/fake-draft.js';
 import { MANIFEST_FILENAME } from '../../src/constants.js';
 import {
 	ApiError,
@@ -51,6 +53,8 @@ function fakePdf(label: string): Buffer {
  * through the shared fake.
  */
 function makeStubClient(options: StubOptions = {}): ApiClient {
+	// An empty draft: the start-up sync sends every local file as new.
+	const draft = createFakeDraft();
 	return createFakeApiClient({
 		getOrganizations: async () => [
 			{ id: '0e89d99e-1516-4b48-baa1-f49e660ad1c1', name: 'Acme', slug: 'acme' },
@@ -58,11 +62,13 @@ function makeStubClient(options: StubOptions = {}): ApiClient {
 		listProjects: async () => [
 			{ id: '8274f64d-4ea2-4f96-b596-5727a7b17268', name: 'Demo', slug: 'demo' },
 		],
-		patchFiles: async (_session, _orgId, _projectId, body) => {
-			options.patchBodies?.push(body);
-			if (options.patchImpl) return options.patchImpl(body);
-			return { syncedAt: '2026-09-01T10:00:00.000Z' };
-		},
+		...withFakeDraft(draft, {
+			patchFiles: async (_session, _orgId, _projectId, body) => {
+				options.patchBodies?.push(body);
+				if (options.patchImpl) return options.patchImpl(body);
+				return { syncedAt: '2026-09-01T10:00:00.000Z', files: [] };
+			},
+		}),
 		renderDraft: async (authorization, orgIdHeader, payload) => {
 			options.draftCalls?.push({ authorization, orgIdHeader, payload });
 			if (options.draftImpl) return options.draftImpl(payload);
@@ -311,15 +317,17 @@ describe('poli dev', () => {
 				apiClient: makeStubClient({ patchBodies, draftCalls }),
 			});
 
+			// The draft is empty: every local file goes as new, based on `null`.
 			expect(patchBodies).toHaveLength(1);
-			expect(patchBodies[0].added).toHaveLength(0);
+			expect(patchBodies[0].modified).toHaveLength(0);
 			expect(patchBodies[0].deleted).toHaveLength(0);
-			const paths = patchBodies[0].modified.map((e) => e.path).sort();
+			const paths = patchBodies[0].added.map((e) => e.path).sort();
 			expect(paths).toContain('poli-page.json');
 			expect(paths).toContain('templates/invoice/invoice.html');
 			// The API refuses an entry without `encoding` (400 VALIDATION_ERROR).
-			for (const entry of patchBodies[0].modified) {
+			for (const entry of patchBodies[0].added) {
 				expect(entry.encoding).toBe('utf8');
+				expect(entry.baseSha256).toBeNull();
 			}
 
 			expect(draftCalls).toHaveLength(1);
@@ -666,13 +674,17 @@ describe('poli dev', () => {
 				'a new render version'
 			);
 
-			// One start-up push + one delta push.
+			// One start-up push + one delta push, based on what the first one sent.
 			expect(patchBodies).toHaveLength(2);
+			const sent = patchBodies[0].added.find(
+				(e) => e.path === 'templates/invoice/invoice.html'
+			)!;
 			expect(patchBodies[1].modified).toEqual([
 				{
 					path: 'templates/invoice/invoice.html',
 					encoding: 'utf8',
 					content: '<h1>v2</h1>',
+					baseSha256: createHash('sha256').update(sent.content).digest('hex'),
 				},
 			]);
 			expect(draftCalls).toHaveLength(2);

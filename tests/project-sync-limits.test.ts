@@ -207,14 +207,14 @@ describe('project file set walk and limits', () => {
 			},
 		});
 		const ctx = { session: 's', orgId: 'o', orgSlug: 'acme', projectId: 'p', projectSlug: 'demo' };
-		const syncer = createProjectSyncer({ cwd: dir, client, ctx });
-		await syncer.prime();
+		const syncer = createProjectSyncer({ cwd: dir, client, ctx, homeDir: join(dir, '.home') });
 
 		await writeFile(join(dir, 'tailwind.css'), 'body{color:red}');
 		await plantImagesOverTotalLimit(dir);
 
+		// No base yet: the limits fail before the reconciliation lists the draft.
+		await expect(syncer.start()).rejects.toMatchObject({ exitCode: ExitCode.INVALID_USAGE });
 		await expect(syncer.sync()).rejects.toMatchObject({ exitCode: ExitCode.INVALID_USAGE });
-		await expect(syncer.syncAll()).rejects.toMatchObject({ exitCode: ExitCode.INVALID_USAGE });
 		expect(bodies).toHaveLength(0);
 	});
 
