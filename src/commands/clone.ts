@@ -1,5 +1,5 @@
 import { Command } from 'commander';
-import { lstat, mkdir, readdir, rm, rmdir } from 'node:fs/promises';
+import { lstat, mkdir, readdir, readFile, realpath, rm, rmdir } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { createApiClient, type ApiClient } from '../api-client.js';
 import { forgetLink, recordLink, type CloudBlock } from '../cloud-link.js';
@@ -52,8 +52,78 @@ function parseTarget(target: string): { orgSlug: string; projectSlug: string } {
 	return { orgSlug: parts[0]!, projectSlug: parts[1]! };
 }
 
-/** The target must not exist, or be a real directory holding only dot files (as `git clone`). */
-async function checkTarget(dir: string, label: string): Promise<boolean> {
+/** True when `dir` holds a `poli-page.json` file (a symlink named so is not followed). */
+async function holdsManifest(dir: string): Promise<boolean> {
+	const stats = await lstat(join(dir, MANIFEST_FILENAME)).catch(() => null);
+	return stats?.isFile() ?? false;
+}
+
+/** True when the project in `dir` is linked to `<orgSlug>/<projectSlug>`; an unreadable manifest is not. */
+async function linksTo(dir: string, orgSlug: string, projectSlug: string): Promise<boolean> {
+	try {
+		const manifest: unknown = JSON.parse(await readFile(join(dir, MANIFEST_FILENAME), 'utf8'));
+		const cloud = (manifest as { cloud?: Partial<CloudBlock> } | null)?.cloud;
+		return cloud?.orgSlug === orgSlug && cloud?.projectSlug === projectSlug;
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * `dir` and every folder above it, up to the filesystem root, as spelled and,
+ * when it differs, as resolved on disk from its nearest existing folder (a
+ * path reached through a symlink).
+ */
+async function selfAndAncestors(dir: string): Promise<string[]> {
+	const chains = [dir];
+	for (let current = dir; ; current = dirname(current)) {
+		const real = await realpath(current).catch(() => null);
+		if (real !== null) {
+			if (real !== current) chains.push(real);
+			break;
+		}
+		if (dirname(current) === current) break;
+	}
+	const folders: string[] = [];
+	for (const start of chains) {
+		for (let current = start; ; current = dirname(current)) {
+			if (!folders.includes(current)) folders.push(current);
+			if (dirname(current) === current) break;
+		}
+	}
+	return folders;
+}
+
+function alreadyCloned(dir: string, orgSlug: string, projectSlug: string): UsageError {
+	return new UsageError(
+		`${dir} is already a clone of ${orgSlug}/${projectSlug}. Run \`poli sync\` there to bring it up to date.`
+	);
+}
+
+/**
+ * The target must not be inside a Poli Page project: its parent, or any
+ * folder above it, holding a poli-page.json is refused, as a project of its
+ * own nested in another. When that project, or the target itself, is the
+ * requested project, the user is told it is already cloned there.
+ *
+ * The target must then not exist, or be a real directory holding only dot
+ * files (as `git clone`).
+ */
+async function checkTarget(
+	dir: string,
+	label: string,
+	orgSlug: string,
+	projectSlug: string
+): Promise<boolean> {
+	for (const folder of await selfAndAncestors(dirname(dir))) {
+		if (!(await holdsManifest(folder))) continue;
+		if (await linksTo(folder, orgSlug, projectSlug)) {
+			throw alreadyCloned(folder, orgSlug, projectSlug);
+		}
+		throw new UsageError(
+			`"${label}" would be inside the Poli Page project at ${folder}. Clone outside any project.`
+		);
+	}
 	const stats = await lstat(dir).catch((err: NodeJS.ErrnoException) => {
 		if (err.code === 'ENOENT') return null;
 		throw err;
@@ -64,6 +134,9 @@ async function checkTarget(dir: string, label: string): Promise<boolean> {
 	}
 	if (!stats.isDirectory()) {
 		throw new UsageError(`"${label}" exists and is not a directory.`);
+	}
+	if ((await holdsManifest(dir)) && (await linksTo(dir, orgSlug, projectSlug))) {
+		throw alreadyCloned(dir, orgSlug, projectSlug);
 	}
 	const names = await readdir(dir);
 	if (names.some((name) => !name.startsWith('.'))) {
@@ -144,7 +217,7 @@ export async function executeClone(options: CloneOptions): Promise<CloneResult> 
 	const { orgSlug, projectSlug } = parseTarget(options.target);
 	const label = options.dir ?? projectSlug;
 	const dir = resolve(options.cwd, label);
-	await checkTarget(dir, label);
+	await checkTarget(dir, label, orgSlug, projectSlug);
 
 	const session = await getSessionToken(options.homeDir);
 	const client = options.apiClient ?? createApiClient();
@@ -188,7 +261,7 @@ export async function executeClone(options: CloneOptions): Promise<CloneResult> 
 	let linking = false;
 	try {
 		// Checked again: the downloads took time.
-		if (!(await checkTarget(dir, label))) await written.createRoot(dir, label);
+		if (!(await checkTarget(dir, label, orgSlug, projectSlug))) await written.createRoot(dir, label);
 		for (const file of files) await resolveWritable(dir, file.path);
 		for (const file of files) {
 			if (file.path !== MANIFEST_FILENAME) {

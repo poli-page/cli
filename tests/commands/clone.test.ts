@@ -242,6 +242,96 @@ describe('poli clone', () => {
 		expect(calls).toEqual([]);
 	});
 
+	describe('inside a project', () => {
+		/** A Poli Page project in `dir`, linked to `cloud` when given. */
+		async function project(dir: string, cloud?: { orgSlug: string; projectSlug: string }) {
+			await mkdir(dir, { recursive: true });
+			const manifest = {
+				name: 'Other',
+				templates: [],
+				...(cloud && {
+					cloud: { ...cloud, orgId: 'org-1', projectId: 'proj-other' },
+				}),
+			};
+			await writeFile(join(dir, 'poli-page.json'), JSON.stringify(manifest));
+		}
+
+		async function refusal(dir?: string): Promise<{ err: Error; calls: string[] }> {
+			const calls: string[] = [];
+			const files = listing(baseDraft());
+			const err = await failure(
+				executeClone({
+					target: 'acme/invoices',
+					dir,
+					cwd,
+					homeDir: home,
+					apiClient: makeClient(() => files, { calls }),
+					fetchFn: storage(files, baseDraft()) as unknown as typeof fetch,
+				})
+			);
+			return { err, calls };
+		}
+
+		it('refuses to clone into the folder of another project', async () => {
+			await project(cwd);
+
+			const { err, calls } = await refusal();
+
+			expect(errorToExitCode(err)).toBe(2);
+			expect(err.message).toContain(`inside the Poli Page project at ${cwd}`);
+			expect((await readdir(cwd)).sort()).toEqual(['poli-page.json']);
+			expect(calls).toEqual([]);
+		});
+
+		it('refuses a folder nested deep in another project', async () => {
+			await project(cwd);
+			await mkdir(join(cwd, 'a', 'b'), { recursive: true });
+
+			const { err } = await refusal(join('a', 'b', 'invoices'));
+
+			expect(err.message).toContain(`inside the Poli Page project at ${cwd}`);
+			expect(await readdir(join(cwd, 'a', 'b'))).toEqual([]);
+		});
+
+		it('refuses a folder reached through a symlink into a project', async () => {
+			const real = join(cwd, 'real');
+			await project(real);
+			await mkdir(join(real, 'sub'));
+			await symlink(join(real, 'sub'), join(cwd, 'alias'), 'dir');
+
+			const { err } = await refusal(join('alias', 'invoices'));
+
+			expect(err.message).toContain(`inside the Poli Page project at ${real}`);
+		});
+
+		it('says the project is already there when the enclosing project is this one', async () => {
+			await project(cwd, { orgSlug: 'acme', projectSlug: 'invoices' });
+
+			const { err, calls } = await refusal();
+
+			expect(errorToExitCode(err)).toBe(2);
+			expect(err.message).toContain(`${cwd} is already a clone of acme/invoices`);
+			expect(err.message).toContain('poli sync');
+			expect(calls).toEqual([]);
+		});
+
+		it('says the project is already there when the target folder is this one', async () => {
+			await project(join(cwd, 'invoices'), { orgSlug: 'acme', projectSlug: 'invoices' });
+
+			const { err } = await refusal();
+
+			expect(err.message).toContain(`${join(cwd, 'invoices')} is already a clone of acme/invoices`);
+		});
+
+		it('counts an unreadable manifest as another project', async () => {
+			await writeFile(join(cwd, 'poli-page.json'), '{ not json');
+
+			const { err } = await refusal();
+
+			expect(err.message).toContain(`inside the Poli Page project at ${cwd}`);
+		});
+	});
+
 	it('refuses a malformed target', async () => {
 		for (const target of ['invoices', 'acme/', '/invoices', 'acme/invoices/x', 'acme/../x', 'Acme Corp/x']) {
 			const err = await failure(clone(baseDraft(), { target }));
