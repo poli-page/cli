@@ -319,7 +319,7 @@ poli sync --take-theirs -- tailwind.css                      # settle it with th
 - Put `--` before the paths so none is read as a flag. Every path must be an open conflict: one that is not, or a path given to both flags, exits `2` with no flag applied.
 - Conflicts left: printed with the two commands that settle them, exit `7`.
 - Piped, or with `--json`, it prints `{ synced, conflicts }` (`synced`: the files sent; `conflicts`: `{ path, remoteSha256 }`, `remoteSha256` `null` when the draft deleted the file).
-- Network errors are retried 4 times (1, 2, 4 then 8 s apart), then it exits `3`, so a script or a CI job never hangs on a network that is down. Ctrl-C stops it between requests and during a wait.
+- Network errors are retried 4 times (1, 2, 4 then 8 s apart), then it exits `3`, so a script or a CI job never hangs on a network that is down. Ctrl-C stops it between requests and during a wait, with exit `130` (`143` on SIGTERM), the shell's codes for an interrupted command; a second Ctrl-C exits at once.
 
 #### Conflicts
 
