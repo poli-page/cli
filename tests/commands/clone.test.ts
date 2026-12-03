@@ -18,6 +18,7 @@ import { createProgram } from '../../src/program.js';
 import { writeCredentials } from '../../src/credentials.js';
 import { isLinkConfirmed } from '../../src/cloud-link.js';
 import { readBases } from '../../src/draft-bases.js';
+import { readSyncableFiles } from '../../src/project-sync.js';
 import { errorToExitCode } from '../../src/exit-codes.js';
 import type { ApiClient, DraftFile } from '../../src/api-client.js';
 import { createFakeApiClient } from '../helpers/fake-api-client.js';
@@ -179,6 +180,21 @@ describe('poli clone', () => {
 			server: sha(draft['poli-page.json']!),
 			local: sha(manifestText),
 		});
+	});
+
+	it('records the hash the sync will see for a text file that is not valid UTF-8', async () => {
+		const draft = baseDraft();
+		draft['tailwind.css'] = Buffer.from([0x62, 0x6f, 0x64, 0x79, 0xff, 0x7b, 0x7d]);
+		await clone(draft);
+
+		const dir = join(cwd, 'invoices');
+		const bases = await readBases(dir, PROJECT.id, home);
+		const local = await readSyncableFiles(dir);
+		expect(bases!['tailwind.css']!.server).toBe(sha(draft['tailwind.css']!));
+		// Same as the sync's, so the first `poli dev` sends nothing.
+		for (const path of Object.keys(draft)) {
+			expect(bases![path]!.local, path).toBe(local.hashes.get(path));
+		}
 	});
 
 	it('clones into the given dir', async () => {

@@ -252,8 +252,12 @@ function isSyncablePath(path: string): boolean {
 	return isAcceptedProjectPath(path) && isPortableProjectPath(path);
 }
 
-/** The hash the sync will see for `bytes` once they are on disk at `path`. */
-function localHashOf(path: string, bytes: Buffer): string {
+/**
+ * The hash the sync will see for `bytes` once they are on disk at `path`:
+ * a text file is read as UTF-8, so bytes that are not valid UTF-8 hash
+ * differently from the draft's.
+ */
+export function localHashOf(path: string, bytes: Buffer): string {
 	const encoding = projectFileEncoding(path);
 	return hashContent({
 		encoding,

@@ -10,6 +10,7 @@ import {
 	checkDraftListing,
 	downloadDraft,
 	DraftListingError,
+	localHashOf,
 	sha256Hex,
 } from '../draft-files.js';
 import { errorToExitCode, ExitCode, UsageError } from '../exit-codes.js';
@@ -176,7 +177,10 @@ export async function executeClone(options: CloneOptions): Promise<CloneResult> 
 	const manifest = linkedManifest(bytes.get(MANIFEST_FILENAME)!, cloud);
 	const bases: Record<string, DraftBase> = {};
 	for (const file of files) {
-		const local = file.path === MANIFEST_FILENAME ? sha256Hex(manifest) : file.sha256;
+		const local =
+			file.path === MANIFEST_FILENAME
+				? sha256Hex(manifest)
+				: localHashOf(file.path, bytes.get(file.path)!);
 		bases[file.path] = { server: file.sha256, local };
 	}
 
