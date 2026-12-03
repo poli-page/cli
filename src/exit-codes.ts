@@ -19,6 +19,8 @@ export const ExitCode = {
 	NOT_AUTHENTICATED: 4,
 	NOT_AUTHORIZED: 5,
 	INVALID_LOCAL_STATE: 6,
+	/** A sync refused for files someone else changed, still unresolved. */
+	CONFLICT: 7,
 } as const;
 
 export type ExitCodeValue = (typeof ExitCode)[keyof typeof ExitCode];

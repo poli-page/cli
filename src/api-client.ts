@@ -3,14 +3,19 @@ import { apiOrigin, assertTrustedApiOrigin } from './api-origin.js';
 import { oneLine } from './output.js';
 
 export class ApiError extends Error {
+	/** The parsed response body of an error answer, kept as received (never trusted). */
+	body: unknown;
+
 	constructor(
 		public readonly code: string,
 		public readonly httpStatus: number,
 		message: string,
-		public readonly retryAfter?: number
+		public readonly retryAfter?: number,
+		body?: unknown
 	) {
 		super(message);
 		this.name = new.target.name;
+		this.body = body;
 	}
 }
 
@@ -124,10 +129,51 @@ export class ProjectOutOfScopeError extends ApiError {
 		super('PROJECT_OUT_OF_SCOPE', 403, API_KEY_MESSAGES.PROJECT_OUT_OF_SCOPE, retryAfter);
 	}
 }
+
+const HEX64 = /^[0-9a-f]{64}$/;
+
+export interface DraftConflict {
+	path: string;
+	/** The cloud's current hash of the file, or `null` when it no longer exists there. */
+	remoteSha256: string | null;
+}
+
+/**
+ * `409 DRAFT_CONFLICT`: the sync touched files someone else changed since
+ * their base. Nothing was written. Exits 7.
+ */
+export class DraftConflictError extends ApiError {
+	readonly exitCode = 7;
+	readonly conflicts: DraftConflict[];
+
+	constructor(message: string, retryAfter?: number, body?: unknown) {
+		super('DRAFT_CONFLICT', 409, message, retryAfter, body);
+		const raw = (body as { conflicts?: unknown } | null | undefined)?.conflicts;
+		if (!Array.isArray(raw)) throw unexpectedAnswer('the draft conflict list');
+		this.conflicts = raw.map((item) => {
+			const c = item as { path?: unknown; remoteSha256?: unknown } | null;
+			if (
+				typeof c !== 'object' ||
+				c === null ||
+				typeof c.path !== 'string' ||
+				!(c.remoteSha256 === null || (typeof c.remoteSha256 === 'string' && HEX64.test(c.remoteSha256)))
+			) {
+				throw unexpectedAnswer('the draft conflict list');
+			}
+			return { path: c.path, remoteSha256: c.remoteSha256 };
+		});
+	}
+}
+
+/** A well-formed status but a body the CLI cannot trust; never quotes the body. */
+function unexpectedAnswer(what: string): ApiError {
+	return new ApiError('INVALID_RESPONSE', 502, `The API answered with unexpected data for ${what}.`);
+}
+
 // No class for PUBLISH_IN_PROGRESS: the API sends it as 409 on a publish and
 // 503 on a render, and a registry class carries one fixed status.
 
-type TypedErrorCtor = new (message: string, retryAfter?: number) => ApiError;
+type TypedErrorCtor = new (message: string, retryAfter?: number, body?: unknown) => ApiError;
 
 const TYPED_ERROR_REGISTRY: Record<string, TypedErrorCtor> = {
 	QUOTA_EXCEEDED: QuotaExceededError,
@@ -149,6 +195,7 @@ const TYPED_ERROR_REGISTRY: Record<string, TypedErrorCtor> = {
 	INVALID_API_KEY: InvalidApiKeyError,
 	API_KEY_EXPIRED: ApiKeyExpiredError,
 	PROJECT_OUT_OF_SCOPE: ProjectOutOfScopeError,
+	DRAFT_CONFLICT: DraftConflictError,
 };
 
 export interface DeviceRequestResult {
@@ -193,12 +240,15 @@ export interface ProjectFileEntry {
 	path: string;
 	encoding: 'utf8' | 'base64';
 	content: string;
+	/** The hash the CLI last saw on the cloud; `null` = the file was absent. Omitted = unconditional. */
+	baseSha256?: string | null;
 }
 
 export interface PatchFilesBody {
 	added: ProjectFileEntry[];
 	modified: ProjectFileEntry[];
-	deleted: string[];
+	/** A path is an unconditional delete; the object form carries the base the CLI last saw. */
+	deleted: Array<string | { path: string; baseSha256: string | null }>;
 }
 
 /** `POST /v1/projects/:project/publish` body: the whole local project. */
@@ -256,7 +306,22 @@ export interface ProjectEnvironmentState {
 
 export interface PatchFilesResult {
 	syncedAt: string;
+	/** The cloud's hash of every file this sync wrote. */
+	files: Array<{ path: string; sha256: string }>;
 }
+
+/** One file of the cloud draft, with a short-lived presigned download URL. */
+export interface DraftFile {
+	path: string;
+	size: number;
+	sha256: string;
+	/** Presigned: never log or print it. */
+	url: string;
+	expiresAt: string;
+}
+
+/** The API's cap on one project file. */
+const MAX_DRAFT_FILE_BYTES = 5 * 1024 * 1024;
 
 export interface DocumentDescriptor {
 	documentId: string;
@@ -342,7 +407,7 @@ export interface ApiClient {
 	listProjects(
 		session: string,
 		orgId: string
-	): Promise<Array<{ id: string; name: string; slug: string }>>;
+	): Promise<Array<{ id: string; name: string; slug: string; access?: string; role?: string }>>;
 	createProject(
 		session: string,
 		orgId: string,
@@ -354,6 +419,8 @@ export interface ApiClient {
 		projectId: string,
 		body: PatchFilesBody
 	): Promise<PatchFilesResult>;
+	/** `GET …/projects/:id/files`: the draft's files with presigned download URLs. */
+	listDraftFiles(session: string, orgId: string, projectId: string): Promise<DraftFile[]>;
 	listEnvironments(authorization: string, orgId: string): Promise<EnvironmentInfo[]>;
 	getProjectEnvironments(
 		session: string,
@@ -524,7 +591,7 @@ export function createApiClient(baseUrl?: string): ApiClient {
 				}
 			);
 			return response.json() as Promise<
-				Array<{ id: string; name: string; slug: string }>
+				Array<{ id: string; name: string; slug: string; access?: string; role?: string }>
 			>;
 		},
 
@@ -676,7 +743,15 @@ export function createApiClient(baseUrl?: string): ApiClient {
 					body: JSON.stringify(body),
 				}
 			);
-			return response.json() as Promise<PatchFilesResult>;
+			return parsePatchFilesResult(await response.json());
+		},
+
+		async listDraftFiles(session, orgId, projectId) {
+			const response = await request(
+				`/api/organizations/${idSegment(orgId, 'organization')}/projects/${idSegment(projectId, 'project')}/files`,
+				{ headers: { Authorization: `Bearer ${session}` } }
+			);
+			return parseDraftFiles(await response.json(), origin);
 		},
 
 		async listEnvironments(authorization, orgId) {
@@ -746,12 +821,90 @@ async function buildApiError(response: Response): Promise<ApiError> {
 	// Command error handlers print the message to stderr as is.
 	const message = oneLine(serverText);
 
-	const typed = code ? TYPED_ERROR_REGISTRY[code] : undefined;
-	if (typed) {
-		return new typed(message, retryAfter);
+	let body: unknown;
+	try {
+		body = JSON.parse(text);
+	} catch {
+		body = undefined;
 	}
 
-	return new ApiError(code ?? 'UNKNOWN', response.status, message, retryAfter);
+	const typed = code ? TYPED_ERROR_REGISTRY[code] : undefined;
+	if (typed) {
+		const error = new typed(message, retryAfter, body);
+		error.body = body;
+		return error;
+	}
+
+	return new ApiError(code ?? 'UNKNOWN', response.status, message, retryAfter, body);
+}
+
+function parsePatchFilesResult(raw: unknown): PatchFilesResult {
+	const body = raw as { syncedAt?: unknown; files?: unknown } | null;
+	if (typeof body !== 'object' || body === null || typeof body.syncedAt !== 'string') {
+		throw unexpectedAnswer('the sync result');
+	}
+	const files = body.files ?? [];
+	if (!Array.isArray(files)) throw unexpectedAnswer('the sync result');
+	return {
+		syncedAt: body.syncedAt,
+		files: files.map((item) => {
+			const f = item as { path?: unknown; sha256?: unknown } | null;
+			if (
+				typeof f !== 'object' ||
+				f === null ||
+				typeof f.path !== 'string' ||
+				typeof f.sha256 !== 'string' ||
+				!HEX64.test(f.sha256)
+			) {
+				throw unexpectedAnswer('the sync result');
+			}
+			return { path: f.path, sha256: f.sha256 };
+		}),
+	};
+}
+
+/** The listing is untrusted: every entry is checked, none is quoted in an error. */
+function parseDraftFiles(raw: unknown, apiOrigin: string): DraftFile[] {
+	const files = (raw as { files?: unknown } | null)?.files;
+	if (!Array.isArray(files)) throw unexpectedAnswer('the draft listing');
+	const originHost = new URL(apiOrigin).hostname;
+	const localApi = originHost === 'localhost' || originHost === '127.0.0.1';
+	return files.map((item) => {
+		const f = item as Record<string, unknown> | null;
+		if (
+			typeof f !== 'object' ||
+			f === null ||
+			typeof f.path !== 'string' ||
+			typeof f.size !== 'number' ||
+			!Number.isInteger(f.size) ||
+			f.size < 0 ||
+			f.size > MAX_DRAFT_FILE_BYTES ||
+			typeof f.sha256 !== 'string' ||
+			!HEX64.test(f.sha256) ||
+			typeof f.url !== 'string' ||
+			typeof f.expiresAt !== 'string' ||
+			!isAllowedDownloadUrl(f.url, localApi)
+		) {
+			throw unexpectedAnswer('the draft listing');
+		}
+		return {
+			path: f.path,
+			size: f.size,
+			sha256: f.sha256,
+			url: f.url,
+			expiresAt: f.expiresAt,
+		};
+	});
+}
+
+function isAllowedDownloadUrl(value: string, localApi: boolean): boolean {
+	let url: URL;
+	try {
+		url = new URL(value);
+	} catch {
+		return false;
+	}
+	return url.protocol === 'https:' || (localApi && url.protocol === 'http:');
 }
 
 /**

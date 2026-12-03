@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { computeDelta, hashContent, syncWithRetry } from '../src/sync-engine.js';
 import {
 	OrgMigratingError,
+	DraftConflictError,
 	NotAMemberError,
 	UnsupportedFileTypeError,
 	type PatchFilesResult,
@@ -145,7 +146,19 @@ describe('computeDelta', () => {
 });
 
 describe('syncWithRetry', () => {
-	const fakeResult: PatchFilesResult = { syncedAt: '2026-05-06T10:00:00.000Z' };
+	it('syncWithRetry does not retry a conflict', async () => {
+		const sleepFn = vi.fn().mockResolvedValue(undefined);
+		const conflict = new DraftConflictError('conflict', undefined, {
+			error: 'DRAFT_CONFLICT',
+			conflicts: [{ path: 'a.html', remoteSha256: null }],
+		});
+		const syncFn = vi.fn().mockRejectedValue(conflict);
+		await expect(syncWithRetry({ syncFn, sleepFn })).rejects.toBe(conflict);
+		expect(syncFn).toHaveBeenCalledTimes(1);
+		expect(sleepFn).not.toHaveBeenCalled();
+	});
+
+	const fakeResult: PatchFilesResult = { syncedAt: '2026-05-06T10:00:00.000Z', files: [] };
 
 	it('returns immediately on success without sleeping', async () => {
 		const sleepFn = vi.fn().mockResolvedValue(undefined);

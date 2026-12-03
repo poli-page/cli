@@ -288,7 +288,7 @@ export function createProjectSyncer(options: ProjectSyncerOptions): ProjectSynce
 			changedPaths: [
 				...body.added.map((e) => e.path),
 				...body.modified.map((e) => e.path),
-				...body.deleted,
+				...body.deleted.map((d) => (typeof d === 'string' ? d : d.path)),
 			],
 		};
 	}
