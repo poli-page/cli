@@ -6,6 +6,7 @@ import { describeUnlinked, executeInitStarter } from '../../src/commands/init.js
 import { createProgram } from '../../src/program.js';
 import { writeCredentials } from '../../src/credentials.js';
 import { isLinkConfirmed } from '../../src/cloud-link.js';
+import { readBases, writeBases } from '../../src/draft-bases.js';
 import { MANIFEST_FILENAME } from '../../src/constants.js';
 import type { ApiClient } from '../../src/api-client.js';
 import type { Fetcher } from '../../src/template-importer.js';
@@ -183,6 +184,29 @@ describe('poli init --starter', () => {
 				fakeHome
 			)
 		).toBe(true);
+	});
+
+	it('init --starter forgets bases so the next sync reconciles', async () => {
+		await login();
+		const projectId = '886313e1-3b8a-4372-9b90-0c9aee199e5d';
+		const dir = join(tempDir, 'getting-started');
+		await mkdir(dir);
+		// What an earlier clone or link of this folder left: bases of other files.
+		const hash = 'c'.repeat(64);
+		await writeBases(dir, projectId, { 'tailwind.css': { server: hash, local: hash } }, fakeHome);
+
+		const result = await executeInitStarter('getting-started', undefined, {
+			cwd: tempDir,
+			homeDir: fakeHome,
+			fetcher: makeFetcher([]),
+			apiClient: makeClient([
+				{ id: projectId, name: 'Getting started', slug: 'getting-started' },
+			]),
+		});
+
+		expect(result.link.status).toBe('linked');
+		expect(await isLinkConfirmed(dir, projectId, fakeHome)).toBe(true);
+		expect(await readBases(dir, projectId, fakeHome)).toBeNull();
 	});
 
 	it('records no confirmed link when it does not link', async () => {

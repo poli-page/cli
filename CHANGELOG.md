@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **`poli clone <org>/<project> [dir]` writes a cloud project's draft into a new folder.** The folder is linked to the project and ready for `poli dev`, with a base per file, so nothing is pushed over the draft. Every path is checked and every file downloaded and verified against the size and SHA-256 the draft lists before the first write; any failure removes what the clone wrote. A project you can only view exits `5`.
+- **`poli sync` syncs the folder with its cloud draft once.** `--keep-mine <path...>` and `--take-theirs <path...>` settle conflicts (`poli sync --keep-mine -- <paths>`); a path that is not in conflict exits `2`. `--json` prints `{ synced, conflicts }`.
+- **Conflicts.** Each sync sends every change with the hash the draft had when the folder last agreed with it (kept in `~/.polipage/draft-bases.json`), and the API refuses the sync when a file changed in the draft since. A file changed both here and in the draft is a conflict: it is left out of the sync until it is settled, and nobody's change is overwritten. In a terminal `poli dev` asks (Keep mine, Take the cloud's, Skip for now); without one, `poli dev` and `poli sync` print the files and the `poli sync` commands that settle them, and exit `7`, a new exit code.
+- **`poli dev --no-preview`** syncs each save to the cloud draft without a server, a browser or a render, and needs no terminal.
+- **`poli link --project <slug>`** links the folder to that existing project, for a project whose slug is not the one its name gives.
+
+### Removed
+- **`poli watch`.** Use `poli dev --no-preview`: the same sync, with conflict handling and without a terminal requirement.
+
+### Changed
+- **Behaviour change: `poli dev` no longer pushes every file at start-up.** It sends the files changed since the last sync, including those changed while it was stopped, and never overwrites a change made in the draft since. A folder linked by an earlier CLI is compared with its draft first: files with the same bytes are kept as they are, files only the folder has are sent, and each file that differs is a conflict.
+- **Behaviour change: linking never overwrites the draft.** `poli link` (to a new or an existing project) and `poli init --starter` forget the folder's draft bases, so the next `poli dev` or `poli sync` compares the folder with the draft instead of sending it over the draft. `poli unlink` forgets them too.
+- **Behaviour change: assets are hashed by their bytes**, not by their base64 text, so a local asset and the draft's compare equal when their bytes are.
+- **Behaviour change: files whose names some systems cannot hold are not synced.** A file with `:`, a reserved name such as `con`, or a name ending in `.` or a space is named once and never sent nor deleted. Rename it to sync it.
+- **The project slug is derived as the API derives it.** Accents are dropped (`Société` gives `societe`, not `soci-t`) in the slug `poli link` looks for and in the names `poli init` and `poli new` turn into folder and template names.
+
 ## [0.11.0] — 2026-12-01
 
 ### Added

@@ -6,6 +6,7 @@ import { executeInit } from '../../src/commands/init.js';
 import { executeLink, executeUnlink } from '../../src/commands/link.js';
 import { writeCredentials } from '../../src/credentials.js';
 import { isLinkConfirmed, recordLink } from '../../src/cloud-link.js';
+import { readBases, writeBases } from '../../src/draft-bases.js';
 import { MANIFEST_FILENAME } from '../../src/constants.js';
 import { errorToExitCode } from '../../src/exit-codes.js';
 import type { ApiClient } from '../../src/api-client.js';
@@ -335,9 +336,185 @@ describe('poli link / unlink', () => {
 				})
 			).rejects.toThrow(/already linked/);
 		});
+
+		describe('safe links: the next sync reconciles', () => {
+			const EXISTING_ID = '3d3c1a52-6c0e-4a8e-9a57-2f5c0e0a7b11';
+			const HASH = 'a'.repeat(64);
+
+			/** A stale entry, as an earlier link of this folder would have left. */
+			async function staleBases(projectId: string): Promise<void> {
+				await writeBases(
+					projectDir,
+					projectId,
+					{ 'tailwind.css': { server: HASH, local: HASH } },
+					fakeHome
+				);
+			}
+
+			async function readCloud() {
+				return JSON.parse(await readFile(join(projectDir, MANIFEST_FILENAME), 'utf-8'))
+					.cloud;
+			}
+
+			it('link --existing forgets bases and uploads nothing', async () => {
+				await staleBases(EXISTING_ID);
+				const calls: string[] = [];
+				const client = createFakeApiClient({
+					getOrganizations: async () => [
+						{ id: '0e89d99e-1516-4b48-baa1-f49e660ad1c1', name: 'Acme', slug: 'acme-corp' },
+					],
+					listProjects: async () => {
+						calls.push('listProjects');
+						return [{ id: EXISTING_ID, name: 'Test Project', slug: 'test-project' }];
+					},
+				});
+
+				await executeLink({
+					cwd: projectDir,
+					orgSlug: 'acme-corp',
+					apiClient: client,
+					homeDir: fakeHome,
+					existing: true,
+				});
+
+				// The fake client rejects any call it does not stub: no create, no sync.
+				expect(calls).toEqual(['listProjects']);
+				expect((await readCloud()).projectId).toBe(EXISTING_ID);
+				expect(await readBases(projectDir, EXISTING_ID, fakeHome)).toBeNull();
+			});
+
+			it('link of a new project forgets bases', async () => {
+				await staleBases('6fa459ea-ee8a-4ca4-894e-db77e160355e');
+
+				await executeLink({
+					cwd: projectDir,
+					orgSlug: 'acme-corp',
+					apiClient: createMockApiClient(),
+					homeDir: fakeHome,
+				});
+
+				expect(
+					await readBases(projectDir, '6fa459ea-ee8a-4ca4-894e-db77e160355e', fakeHome)
+				).toBeNull();
+			});
+
+			it('link --project links that slug', async () => {
+				await staleBases(EXISTING_ID);
+				const confirmExisting = vi.fn(async () => false);
+				let createCalled = false;
+
+				await executeLink({
+					cwd: projectDir,
+					orgSlug: 'acme-corp',
+					project: 'custom-slug',
+					apiClient: createMockApiClient({
+						listProjects: async () => [
+							{ id: '9b2f6d0e-0c1a-4f3e-8d5b-7a6c4e2f1b90', name: 'Other', slug: 'other' },
+							{ id: EXISTING_ID, name: 'Chosen name', slug: 'custom-slug' },
+						],
+						createProject: async () => {
+							createCalled = true;
+							return { id: 'NEW_id_should_not_be_used' };
+						},
+					}),
+					homeDir: fakeHome,
+					confirmExisting,
+				});
+
+				expect(createCalled).toBe(false);
+				// The user named the project: nothing to confirm.
+				expect(confirmExisting).not.toHaveBeenCalled();
+				expect(await readCloud()).toEqual({
+					orgSlug: 'acme-corp',
+					orgId: '0e89d99e-1516-4b48-baa1-f49e660ad1c1',
+					projectSlug: 'custom-slug',
+					projectId: EXISTING_ID,
+				});
+				expect(await isLinkConfirmed(projectDir, EXISTING_ID, fakeHome)).toBe(true);
+				expect(await readBases(projectDir, EXISTING_ID, fakeHome)).toBeNull();
+			});
+
+			it('link --project exits 2 for a project it cannot see, and links nothing', async () => {
+				const err = await executeLink({
+					cwd: projectDir,
+					orgSlug: 'acme-corp',
+					project: 'nope',
+					apiClient: createMockApiClient(),
+					homeDir: fakeHome,
+				}).catch((e: unknown) => e);
+
+				expect((err as Error).message).toMatch(/"acme-corp\/nope" not found or not visible/);
+				expect(errorToExitCode(err)).toBe(2);
+				expect(await readCloud()).toBeUndefined();
+			});
+
+			it('link --project exits 5 for a project the user can only view', async () => {
+				const err = await executeLink({
+					cwd: projectDir,
+					orgSlug: 'acme-corp',
+					project: 'custom-slug',
+					apiClient: createMockApiClient({
+						listProjects: async () => [
+							{ id: EXISTING_ID, name: 'Chosen', slug: 'custom-slug', role: 'viewer' },
+						],
+					}),
+					homeDir: fakeHome,
+				}).catch((e: unknown) => e);
+
+				expect((err as Error).message).toMatch(/only view/);
+				expect(errorToExitCode(err)).toBe(5);
+				expect(await readCloud()).toBeUndefined();
+				expect(await isLinkConfirmed(projectDir, EXISTING_ID, fakeHome)).toBe(false);
+			});
+
+			it('link derives Société as societe', async () => {
+				const manifestPath = join(projectDir, MANIFEST_FILENAME);
+				const manifest = JSON.parse(await readFile(manifestPath, 'utf-8'));
+				manifest.project.name = 'Société Générale';
+				await writeFile(manifestPath, JSON.stringify(manifest));
+
+				await executeLink({
+					cwd: projectDir,
+					orgSlug: 'acme-corp',
+					existing: true,
+					apiClient: createMockApiClient({
+						listProjects: async () => [
+							{ id: EXISTING_ID, name: 'Société Générale', slug: 'societe-generale' },
+						],
+					}),
+					homeDir: fakeHome,
+				});
+
+				const cloud = await readCloud();
+				expect(cloud.projectSlug).toBe('societe-generale');
+				expect(cloud.projectId).toBe(EXISTING_ID);
+			});
+		});
 	});
 
 	describe('executeUnlink', () => {
+		it('forgets the bases of the folder', async () => {
+			await executeLink({
+				cwd: projectDir,
+				orgSlug: 'acme-corp',
+				apiClient: createMockApiClient(),
+				homeDir: fakeHome,
+			});
+			const HASH = 'b'.repeat(64);
+			await writeBases(
+				projectDir,
+				'6fa459ea-ee8a-4ca4-894e-db77e160355e',
+				{ 'tailwind.css': { server: HASH, local: HASH } },
+				fakeHome
+			);
+
+			await executeUnlink({ cwd: projectDir, homeDir: fakeHome });
+
+			expect(
+				await readBases(projectDir, '6fa459ea-ee8a-4ca4-894e-db77e160355e', fakeHome)
+			).toBeNull();
+		});
+
 		it('should remove cloud config from poli-page.json', async () => {
 			await executeLink({
 				cwd: projectDir,

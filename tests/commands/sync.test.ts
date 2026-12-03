@@ -1,0 +1,208 @@
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { executeSync, runSync } from '../../src/commands/sync.js';
+import { createProgram } from '../../src/program.js';
+import { writeCredentials } from '../../src/credentials.js';
+import { recordLink } from '../../src/cloud-link.js';
+import { readPending } from '../../src/draft-bases.js';
+import { MANIFEST_FILENAME } from '../../src/constants.js';
+import { errorToExitCode } from '../../src/exit-codes.js';
+import type { ApiClient } from '../../src/api-client.js';
+import { createFakeApiClient } from '../helpers/fake-api-client.js';
+import { createFakeDraft, mirrorFolder, type FakeDraft } from '../helpers/fake-draft.js';
+
+const ORG_ID = '0e89d99e-1516-4b48-baa1-f49e660ad1c1';
+const PROJECT_ID = '8274f64d-4ea2-4f96-b596-5727a7b17268';
+const INVOICE = 'templates/invoice/invoice.html';
+
+describe('poli sync', () => {
+	let dir: string;
+	let home: string;
+	let draft: FakeDraft;
+	let calls: string[];
+	let client: ApiClient;
+	let savedExitCode: typeof process.exitCode;
+
+	beforeEach(async () => {
+		dir = await mkdtemp(join(tmpdir(), 'poli-sync-cmd-'));
+		home = await mkdtemp(join(tmpdir(), 'poli-sync-home-'));
+		savedExitCode = process.exitCode;
+		process.exitCode = undefined;
+		await writeFile(
+			join(dir, MANIFEST_FILENAME),
+			JSON.stringify({
+				project: { name: 'demo' },
+				cloud: { orgSlug: 'acme', orgId: ORG_ID, projectSlug: 'demo', projectId: PROJECT_ID },
+				templates: [],
+			})
+		);
+		await mkdir(join(dir, 'templates', 'invoice'), { recursive: true });
+		await writeFile(join(dir, INVOICE), '<h1>v1</h1>');
+		await writeFile(join(dir, 'tailwind.css'), 'body{}');
+		await writeCredentials(
+			{ session: 'sess-tok', user: { id: 'u', name: 'X', email: 'x@x.com' }, orgs: {} },
+			home
+		);
+		await recordLink(dir, PROJECT_ID, home);
+
+		draft = createFakeDraft();
+		await mirrorFolder(draft, dir);
+		vi.stubGlobal('fetch', draft.fetch);
+		calls = [];
+		client = createFakeApiClient({
+			getOrganizations: async () => {
+				calls.push('getOrganizations');
+				return [{ id: ORG_ID, name: 'Acme', slug: 'acme' }];
+			},
+			listProjects: async () => {
+				calls.push('listProjects');
+				return [{ id: PROJECT_ID, name: 'Demo', slug: 'demo' }];
+			},
+			listDraftFiles: async (...args) => {
+				calls.push('list');
+				return draft.api.listDraftFiles(...args);
+			},
+			patchFiles: async (...args) => {
+				calls.push('patch');
+				return draft.api.patchFiles(...args);
+			},
+		});
+	});
+
+	afterEach(async () => {
+		process.exitCode = savedExitCode;
+		vi.unstubAllGlobals();
+		vi.restoreAllMocks();
+		await rm(dir, { recursive: true, force: true });
+		await rm(home, { recursive: true, force: true });
+	});
+
+	function sync(keepMine: string[] = [], takeTheirs: string[] = []) {
+		return executeSync({ cwd: dir, keepMine, takeTheirs, apiClient: client, homeDir: home });
+	}
+
+	/** A first sync records the bases; then both sides change `paths`. */
+	async function conflictOn(...paths: string[]): Promise<void> {
+		await sync();
+		for (const path of paths) {
+			await writeFile(join(dir, path), `mine ${path}`);
+			draft.files.set(path, Buffer.from(`theirs ${path}`));
+		}
+	}
+
+	function captureOutput() {
+		const out: string[] = [];
+		const err: string[] = [];
+		vi.spyOn(console, 'log').mockImplementation((msg: unknown = '') => {
+			out.push(String(msg));
+		});
+		vi.spyOn(console, 'error').mockImplementation((msg: unknown = '') => {
+			err.push(String(msg));
+		});
+		return { out, err };
+	}
+
+	it('sync syncs and exits 0 with no conflict', async () => {
+		await mkdir(join(dir, 'partials'), { recursive: true });
+		await writeFile(join(dir, 'partials', 'footer.html'), '<footer/>');
+		const { out } = captureOutput();
+
+		await runSync({ json: true }, { cwd: dir, apiClient: client, homeDir: home });
+
+		expect(process.exitCode ?? 0).toBe(0);
+		expect(JSON.parse(out.join('\n'))).toEqual({ synced: 1, conflicts: [] });
+		expect(draft.files.get('partials/footer.html')?.toString()).toBe('<footer/>');
+		// Reconciled first: the files the draft already had were not sent again.
+		expect(draft.bodies).toHaveLength(1);
+		expect(draft.bodies[0].added.map((e) => e.path)).toEqual(['partials/footer.html']);
+	});
+
+	it('sync applies --keep-mine and --take-theirs', async () => {
+		await conflictOn(INVOICE, 'tailwind.css');
+
+		const result = await sync([INVOICE], ['tailwind.css']);
+
+		expect(result.conflicts).toEqual([]);
+		expect(result.synced).toBe(1);
+		expect(draft.files.get(INVOICE)?.toString()).toBe(`mine ${INVOICE}`);
+		expect(await readFile(join(dir, 'tailwind.css'), 'utf-8')).toBe('theirs tailwind.css');
+		expect(draft.files.get('tailwind.css')?.toString()).toBe('theirs tailwind.css');
+		expect(await readPending(dir, PROJECT_ID, home)).toEqual([]);
+	});
+
+	it('refuses a flag path that is not in conflict', async () => {
+		await conflictOn(INVOICE);
+		// Reported once, so the conflict is stored as pending.
+		expect((await sync()).conflicts.map((c) => c.path)).toEqual([INVOICE]);
+		const pendingBefore = await readPending(dir, PROJECT_ID, home);
+		const bodiesBefore = draft.bodies.length;
+
+		const err = await sync(['templates/invoice/invoce.html']).catch((e: unknown) => e);
+
+		expect(errorToExitCode(err)).toBe(2);
+		expect((err as Error).message).toContain('templates/invoice/invoce.html');
+		expect((err as Error).message).toContain(INVOICE);
+		// Nothing written: not the local file, not the draft, not the store.
+		expect(await readFile(join(dir, INVOICE), 'utf-8')).toBe(`mine ${INVOICE}`);
+		expect(draft.files.get(INVOICE)?.toString()).toBe(`theirs ${INVOICE}`);
+		expect(draft.bodies).toHaveLength(bodiesBefore);
+		expect(await readPending(dir, PROJECT_ID, home)).toEqual(pendingBefore);
+	});
+
+	it('a path in both flags exits 2', async () => {
+		await conflictOn(INVOICE);
+		calls.length = 0;
+
+		const err = await sync([INVOICE], [INVOICE]).catch((e: unknown) => e);
+
+		expect(errorToExitCode(err)).toBe(2);
+		expect((err as Error).message).toMatch(/both --keep-mine and --take-theirs/);
+		// Refused before any request.
+		expect(calls).toEqual([]);
+		expect(await readFile(join(dir, INVOICE), 'utf-8')).toBe(`mine ${INVOICE}`);
+	});
+
+	it('prints the flags and exits 7 for conflicts left', async () => {
+		await conflictOn(INVOICE);
+		const { out, err } = captureOutput();
+
+		await runSync({ json: true }, { cwd: dir, apiClient: client, homeDir: home });
+
+		expect(process.exitCode).toBe(7);
+		const result = JSON.parse(out.join('\n'));
+		expect(result.synced).toBe(0);
+		expect(result.conflicts.map((c: { path: string }) => c.path)).toEqual([INVOICE]);
+		const message = err.join('\n');
+		expect(message).toContain(`poli sync --keep-mine -- ${INVOICE}`);
+		expect(message).toContain(`poli sync --take-theirs -- ${INVOICE}`);
+	});
+
+	it.each([
+		['--keep-mine', `mine ${INVOICE}`],
+		['--take-theirs', `theirs ${INVOICE}`],
+	])('the printed `poli sync %s -- <paths>` works verbatim', async (flag, expected) => {
+		await conflictOn(INVOICE, 'tailwind.css');
+		const { err } = captureOutput();
+		await runSync({ json: true }, { cwd: dir, apiClient: client, homeDir: home });
+		expect(process.exitCode).toBe(7);
+		const printed = err
+			.join('\n')
+			.split('\n')
+			.map((line) => line.trim())
+			.find((line) => line.startsWith(`poli sync ${flag} -- `));
+		expect(printed).toBe(`poli sync ${flag} -- tailwind.css ${INVOICE}`);
+
+		process.exitCode = undefined;
+		const program = createProgram();
+		const cmd = program.commands.find((c) => c.name() === 'sync')!;
+		cmd.action((opts) => runSync(opts, { cwd: dir, apiClient: client, homeDir: home }));
+		await program.parseAsync(printed!.split(' ').slice(1), { from: 'user' });
+
+		expect(process.exitCode ?? 0).toBe(0);
+		expect(draft.files.get(INVOICE)?.toString()).toBe(expected);
+		expect(await readFile(join(dir, INVOICE), 'utf-8')).toBe(expected);
+		expect(await readPending(dir, PROJECT_ID, home)).toEqual([]);
+	});
+});

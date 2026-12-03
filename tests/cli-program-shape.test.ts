@@ -139,6 +139,30 @@ describe('cli program shape: clone', () => {
 	});
 });
 
+describe('cli program shape: sync', () => {
+	const cmd = findCommand('sync');
+
+	it('takes no positional argument', () => {
+		const args = (cmd as unknown as { registeredArguments: unknown[] }).registeredArguments;
+		expect(args).toHaveLength(0);
+	});
+
+	it('exposes --keep-mine <path...>, --take-theirs <path...> and --json', () => {
+		expect(cmd.options.map((o) => o.flags)).toEqual(
+			expect.arrayContaining(['--keep-mine <path...>', '--take-theirs <path...>', '--json'])
+		);
+	});
+});
+
+describe('cli program shape: link', () => {
+	it('exposes --org, --existing and --project <slug>', () => {
+		const flags = findCommand('link').options.map((o) => o.flags);
+		expect(flags).toEqual(
+			expect.arrayContaining(['--org <slug>', '--existing', '--project <slug>'])
+		);
+	});
+});
+
 // `poli dev --no-preview` is the sync loop `poli watch` was: one loop, one command.
 describe('cli program shape: dev replaces watch', () => {
 	it('has no `watch` command', () => {

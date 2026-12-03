@@ -16,14 +16,7 @@ import {
 } from '../template-prompt.js';
 import { errorToExitCode, UsageError } from '../exit-codes.js';
 import { resolveFormat } from '../format-resolver.js';
-
-function toKebabCase(name: string): string {
-	return name
-		.trim()
-		.toLowerCase()
-		.replace(/[^a-z0-9]+/g, '-')
-		.replace(/^-+|-+$/g, '');
-}
+import { toKebabCase } from '../slug.js';
 
 export interface NewOptions {
 	cwd?: string;
