@@ -350,7 +350,8 @@ function shellWord(path: string): string {
 
 /**
  * Conflicts nobody can answer here (no terminal): the paths, and the
- * `poli sync` commands that settle them either way. Exit code 7.
+ * `poli sync` commands that settle them either way, with `--` before the
+ * paths so none is ever read as a flag. Exit code 7.
  */
 export class UnresolvedConflictsError extends DraftConflictError {
 	constructor(conflicts: Conflict[]) {
@@ -362,9 +363,9 @@ export class UnresolvedConflictsError extends DraftConflictError {
 				`${paths.length} file(s) changed both here and in the cloud draft since the last sync:`,
 				...paths.map((p) => `  ${p}`),
 				'Keep your version:',
-				`  poli sync --keep-mine ${words}`,
+				`  poli sync --keep-mine -- ${words}`,
 				"Or take the cloud's:",
-				`  poli sync --take-theirs ${words}`,
+				`  poli sync --take-theirs -- ${words}`,
 			].join('\n'),
 			undefined,
 			{ error: 'DRAFT_CONFLICT', conflicts }

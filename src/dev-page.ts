@@ -151,7 +151,7 @@ export const DEV_PAGE_HTML = `<!doctype html>
 	<span class="status"><span class="dot" id="dot"></span><span id="statusText">connecting…</span></span>
 </header>
 <div class="paused" id="paused" role="status" hidden>
-	Not synced, conflict skipped: <span id="pausedList"></span>. Resolve with <code>poli sync --keep-mine</code> or <code>--take-theirs</code>, or restart poli dev to be asked again.
+	Not synced, conflict skipped: <span id="pausedList"></span>. Keep yours with <code id="pausedMine"></code>, take the cloud's with <code id="pausedTheirs"></code>, or restart poli dev to be asked again.
 </div>
 <div class="stage">
 	<iframe id="frame" src="/pdf" title="Draft PDF"></iframe>
@@ -177,6 +177,13 @@ export const DEV_PAGE_HTML = `<!doctype html>
 	var dot = document.getElementById('dot');
 	var pausedBox = document.getElementById('paused');
 	var pausedList = document.getElementById('pausedList');
+	var pausedMine = document.getElementById('pausedMine');
+	var pausedTheirs = document.getElementById('pausedTheirs');
+
+	// One shell word per path, as the CLI prints it after a conflict.
+	function shellWord(path) {
+		return /^[\\w./@+-]+$/.test(path) ? path : "'" + path.replace(/'/g, "'\\\\''") + "'";
+	}
 
 	var stageTitles = ${JSON.stringify(DEV_ERROR_TITLES)};
 
@@ -210,6 +217,9 @@ export const DEV_PAGE_HTML = `<!doctype html>
 			: 'Following the most recently changed template — click to freeze this one';
 
 		pausedList.textContent = state.paused.join(', ');
+		var words = state.paused.map(shellWord).join(' ');
+		pausedMine.textContent = 'poli sync --keep-mine -- ' + words;
+		pausedTheirs.textContent = 'poli sync --take-theirs -- ' + words;
 		pausedBox.hidden = state.paused.length === 0;
 
 		if (state.error) {

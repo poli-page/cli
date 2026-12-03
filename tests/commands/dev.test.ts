@@ -877,8 +877,8 @@ describe('poli dev', () => {
 
 			expect(err.exitCode).toBe(7);
 			expect(err.message).toContain(INVOICE);
-			expect(err.message).toContain(`poli sync --keep-mine ${INVOICE}`);
-			expect(err.message).toContain(`poli sync --take-theirs ${INVOICE}`);
+			expect(err.message).toContain(`poli sync --keep-mine -- ${INVOICE}`);
+			expect(err.message).toContain(`poli sync --take-theirs -- ${INVOICE}`);
 			expect(draftCalls).toEqual([]);
 			expect(onEvent).toHaveBeenCalledWith({ type: 'stopped' });
 			expect(draft.files.get(INVOICE)!.toString()).toBe('<h1>theirs</h1>');
@@ -905,11 +905,149 @@ describe('poli dev', () => {
 
 				const err = await run;
 				expect(err).toMatchObject({ exitCode: 7 });
-				expect(err!.message).toContain('poli sync --keep-mine tailwind.css');
+				expect(err!.message).toContain('poli sync --keep-mine -- tailwind.css');
 				expect(getController().closed).toBe(true);
 			} finally {
 				controller.abort();
 			}
+		});
+
+		/** An error as @inquirer/core names it: Ctrl-C (`ExitPromptError`) or a cancelled prompt. */
+		function promptError(name: 'ExitPromptError' | 'AbortPromptError'): Error {
+			const err = new Error('User force closed the prompt');
+			err.name = name;
+			return err;
+		}
+
+		it('Ctrl-C at a conflict prompt stops the session like Ctrl-C elsewhere', async () => {
+			const draft = await mirroredProject();
+			const { factory, getController } = createManualWatcherFactory();
+			const events: DevEvent[] = [];
+			const resolveConflict = vi.fn(async () => {
+				throw promptError('ExitPromptError');
+			});
+			const controller = new AbortController();
+			const run = executeDev(undefined, {
+				cwd: projectDir,
+				homeDir: fakeHome,
+				port: 0,
+				open: false,
+				apiClient: makeStubClient({ draft }),
+				watcherFactory: factory,
+				signal: controller.signal,
+				resolveConflict,
+				onEvent: (e) => events.push(e),
+			});
+			try {
+				await waitFor(() => getController() !== null, 'the watcher');
+				draft.files.set('tailwind.css', Buffer.from('body{color:blue}'));
+				await writeFile(join(projectDir, 'tailwind.css'), 'body{color:red}');
+				getController().emit(['tailwind.css']);
+
+				// No exit code of its own: the normal Ctrl-C exit.
+				await expect(run).resolves.toBeUndefined();
+				expect(getController().closed).toBe(true);
+				expect(resolveConflict).toHaveBeenCalledTimes(1);
+				expect(events.some((e) => e.type === 'error')).toBe(false);
+				expect(events.at(-1)).toEqual({ type: 'stopped' });
+			} finally {
+				controller.abort();
+			}
+		});
+
+		it('Ctrl-C at a conflict prompt during start-up stops before watching or rendering', async () => {
+			const draft = await mirroredProject();
+			draft.files.set(INVOICE, Buffer.from('<h1>theirs</h1>'));
+			const watcherFactory = vi.fn();
+			const draftCalls: RenderCall[] = [];
+			const events: DevEvent[] = [];
+
+			await expect(
+				executeDev(undefined, {
+					cwd: projectDir,
+					homeDir: fakeHome,
+					port: 0,
+					open: false,
+					apiClient: makeStubClient({ draft, draftCalls }),
+					watcherFactory,
+					signal: new AbortController().signal,
+					resolveConflict: async () => {
+						throw promptError('ExitPromptError');
+					},
+					onEvent: (e) => events.push(e),
+				})
+			).resolves.toBeUndefined();
+
+			expect(watcherFactory).not.toHaveBeenCalled();
+			expect(draftCalls).toEqual([]);
+			expect(events.some((e) => e.type === 'error')).toBe(false);
+			expect(events.at(-1)).toEqual({ type: 'stopped' });
+		});
+
+		it('closing during a pending prompt settles close() and applies no answer', async () => {
+			const draft = await mirroredProject();
+			const { factory, getController } = createManualWatcherFactory();
+			let promptSignal: AbortSignal | undefined;
+			let answer!: (choice: 'mine') => void;
+			let resolveConflictAsked!: () => void;
+			const asked = new Promise<void>((askedResolve) => (resolveConflictAsked = askedResolve));
+			const session = await start(undefined, {
+				apiClient: makeStubClient({ draft }),
+				watcherFactory: factory,
+				// A prompt that ignores its signal and answers late.
+				resolveConflict: (_c, { signal }) => {
+					promptSignal = signal;
+					resolveConflictAsked();
+					return new Promise((resolveAnswer) => (answer = resolveAnswer));
+				},
+			});
+
+			draft.files.set(INVOICE, Buffer.from('<h1>theirs</h1>'));
+			await writeFile(join(projectDir, INVOICE), '<h1>mine</h1>');
+			getController().emit([INVOICE]);
+			await asked;
+			const bodies = draft.bodies.length;
+
+			const closing = session.close();
+			expect(promptSignal?.aborted).toBe(true);
+			answer('mine');
+			await closing;
+
+			// "Keep mine" given after the close was not applied: nothing sent.
+			expect(draft.bodies.length).toBe(bodies);
+			expect(draft.files.get(INVOICE)!.toString()).toBe('<h1>theirs</h1>');
+			expect(getController().closed).toBe(true);
+		});
+
+		it('aborting the session cancels a pending prompt', async () => {
+			const draft = await mirroredProject();
+			const { factory, getController } = createManualWatcherFactory();
+			const controller = new AbortController();
+			let asked = false;
+			const run = executeDev(undefined, {
+				cwd: projectDir,
+				homeDir: fakeHome,
+				port: 0,
+				open: false,
+				apiClient: makeStubClient({ draft }),
+				watcherFactory: factory,
+				signal: controller.signal,
+				// As `select` does: rejects with AbortPromptError once its signal aborts.
+				resolveConflict: (_c, { signal }) =>
+					new Promise((_resolve, reject) => {
+						asked = true;
+						signal.addEventListener('abort', () => reject(promptError('AbortPromptError')));
+					}),
+			});
+			await waitFor(() => getController() !== null, 'the watcher');
+			draft.files.set(INVOICE, Buffer.from('<h1>theirs</h1>'));
+			await writeFile(join(projectDir, INVOICE), '<h1>mine</h1>');
+			getController().emit([INVOICE]);
+			await waitFor(() => asked, 'the prompt');
+
+			controller.abort();
+			await expect(run).resolves.toBeUndefined();
+			expect(draft.files.get(INVOICE)!.toString()).toBe('<h1>theirs</h1>');
 		});
 
 		it('quotes a path the shell would split in the sync flags', async () => {
@@ -924,7 +1062,7 @@ describe('poli dev', () => {
 				apiClient: makeStubClient({ draft }),
 			}).catch((e: unknown) => e as Error);
 
-			expect(err.message).toContain(`poli sync --keep-mine 'partials/it'\\''s mine.html'`);
+			expect(err.message).toContain(`poli sync --keep-mine -- 'partials/it'\\''s mine.html'`);
 		});
 	});
 

@@ -7,6 +7,7 @@ import {
 	createProjectSyncer,
 	isInIgnoredProjectDirectory,
 	SyncConflictError,
+	UnresolvedConflictsError,
 	readAllProjectFiles,
 	shouldIgnoreProjectPath,
 } from '../src/project-sync.js';
@@ -581,5 +582,25 @@ describe('shouldIgnoreProjectPath — API allowlist', () => {
 		'templates/invoice/dist/invoice.html',
 	])('skips %s', (path) => {
 		expect(shouldIgnoreProjectPath(path)).toBe(true);
+	});
+});
+
+describe('UnresolvedConflictsError', () => {
+	it('names each path and the poli sync commands, with -- before the paths', () => {
+		const err = new UnresolvedConflictsError([
+			{ path: 'tailwind.css', remoteSha256: null },
+			{ path: "partials/it's\nmine.html", remoteSha256: null },
+		]);
+
+		expect(err.exitCode).toBe(7);
+		expect(err.message.split('\n')).toEqual([
+			'2 file(s) changed both here and in the cloud draft since the last sync:',
+			'  tailwind.css',
+			"  partials/it's mine.html",
+			'Keep your version:',
+			"  poli sync --keep-mine -- tailwind.css 'partials/it'\\''s mine.html'",
+			"Or take the cloud's:",
+			"  poli sync --take-theirs -- tailwind.css 'partials/it'\\''s mine.html'",
+		]);
 	});
 });

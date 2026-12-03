@@ -114,7 +114,10 @@ export interface DevOptions {
 	 * Asks about one draft conflict. Absent (nobody can answer: no terminal),
 	 * a conflict stops the session with exit 7 and the `poli sync` commands.
 	 */
-	resolveConflict?: (conflict: Conflict) => Promise<ConflictChoice>;
+	resolveConflict?: (
+		conflict: Conflict,
+		context: { signal: AbortSignal }
+	) => Promise<ConflictChoice>;
 }
 
 export interface DevSession {
@@ -131,21 +134,39 @@ export interface DevSession {
 	readonly done: Promise<void>;
 }
 
-/** The `select` prompt `poli dev` asks a conflict with, in a terminal. */
-export async function conflictPrompt(conflict: Conflict): Promise<ConflictChoice> {
+/**
+ * The `select` prompt `poli dev` asks a conflict with, in a terminal. The
+ * session's signal cancels it (`AbortPromptError`); Ctrl-C rejects it with
+ * `ExitPromptError`, as the prompt holds stdin in raw mode.
+ */
+export async function conflictPrompt(
+	conflict: Conflict,
+	context: { signal: AbortSignal }
+): Promise<ConflictChoice> {
 	const { select } = await import('@inquirer/prompts');
 	const path = oneLine(conflict.path);
-	return select<ConflictChoice>({
-		message:
-			conflict.remoteSha256 === null
-				? `${path} was deleted in the cloud draft and changed here.`
-				: `${path} changed both here and in the cloud draft.`,
-		choices: [
-			{ name: 'Keep mine', value: 'mine' },
-			{ name: "Take the cloud's", value: 'theirs' },
-			{ name: 'Skip for now', value: 'skip' },
-		],
-	});
+	return select<ConflictChoice>(
+		{
+			message:
+				conflict.remoteSha256 === null
+					? `${path} was deleted in the cloud draft and changed here.`
+					: `${path} changed both here and in the cloud draft.`,
+			choices: [
+				{ name: 'Keep mine', value: 'mine' },
+				{ name: "Take the cloud's", value: 'theirs' },
+				{ name: 'Skip for now', value: 'skip' },
+			],
+		},
+		{ signal: context.signal }
+	);
+}
+
+/** Ctrl-C at a prompt, or the prompt cancelled by the session: stop, as Ctrl-C does. */
+class StopRequested extends Error {}
+
+function isPromptCancel(err: unknown): boolean {
+	const name = err instanceof Error ? err.name : undefined;
+	return name === 'ExitPromptError' || name === 'AbortPromptError';
 }
 
 /**
@@ -338,6 +359,12 @@ export async function startDevSession(
 	const skipped = new Set<string>();
 	/** What stopped the session on its own (a conflict nobody can answer). */
 	let stopError: unknown = null;
+	/** A prompt was cancelled at start-up: the session closes before it returns. */
+	let stopRequested = false;
+	/** Cancels a pending conflict prompt on abort or `close()`. */
+	const prompts = new AbortController();
+	options.signal?.addEventListener('abort', () => prompts.abort(), { once: true });
+	if (options.signal?.aborted) prompts.abort();
 	let settleDone!: (err: unknown) => void;
 	const done = new Promise<void>((resolveDone, rejectDone) => {
 		settleDone = (err) => (err ? rejectDone(err) : resolveDone());
@@ -414,12 +441,21 @@ export async function startDevSession(
 			if (!options.resolveConflict) throw new UnresolvedConflictsError(open);
 
 			const resolutions: Parameters<typeof resolveConflicts>[3] = [];
+			const stopping = () => stopped || prompts.signal.aborted;
 			for (const conflict of open) {
-				if (stopped || options.signal?.aborted) return merged();
-				const choice = await options.resolveConflict(conflict);
+				if (stopping()) throw new StopRequested();
+				let choice: ConflictChoice;
+				try {
+					choice = await options.resolveConflict(conflict, { signal: prompts.signal });
+				} catch (err) {
+					if (isPromptCancel(err)) throw new StopRequested();
+					throw err;
+				}
 				if (choice === 'skip') skipped.add(conflict.path);
 				else resolutions.push({ ...conflict, choice });
 			}
+			// An answer given after the session began to stop is not applied.
+			if (stopping()) throw new StopRequested();
 			refreshPaused();
 			if (resolutions.length > 0) {
 				const left = new Set(
@@ -568,6 +604,11 @@ export async function startDevSession(
 			// user asked for feedback.
 			await render();
 		} catch (err) {
+			if (err instanceof StopRequested) {
+				// Ctrl-C at the prompt never reaches the SIGINT handler: stop here.
+				void close();
+				return;
+			}
 			if (options.signal?.aborted) return;
 			if (err instanceof UnresolvedConflictsError) {
 				// Nobody can answer: stop, and let the caller print the commands.
@@ -684,44 +725,51 @@ export async function startDevSession(
 			emit({ type: 'synced', message: `${outcome.changedPaths.length} file(s)` });
 		}
 	} catch (err) {
-		if (err instanceof UnresolvedConflictsError) {
+		if (err instanceof StopRequested) {
+			stopRequested = true;
+		} else if (err instanceof UnresolvedConflictsError) {
 			// Nobody can answer: nothing was rendered, nothing is watched yet.
 			stopped = true;
 			await server?.close();
 			emit({ type: 'stopped' });
 			throw err;
+		} else {
+			syncError = state.error = toDevError('sync', err);
+			emit({ type: 'error', message: state.error.message });
 		}
-		syncError = state.error = toDevError('sync', err);
-		emit({ type: 'error', message: state.error.message });
 	}
 	state.status = 'idle';
 
-	if (preview && !stopped) {
+	if (preview && !stopped && !stopRequested) {
 		await render();
 	}
 
 	// Only now start watching: a batch arriving mid-bootstrap would race
 	// the start-up sync.
-	const watcher = (options.watcherFactory ?? createFileWatcher)({
-		cwd,
-		debounceMs: options.debounceMs ?? DEFAULT_DEBOUNCE_MS,
-		// The override is outside the file set, yet a save must re-render.
-		extraPaths: preview && options.data ? [resolve(cwd, options.data)] : [],
-		onBatch: () => {
-			// Chained rather than fire-and-forget so `close()` can await
-			// the batch already in flight. `onBatch` handles its own
-			// failures; the catch only keeps a surprise rejection from
-			// wedging the chain (and with it, `close()`).
-			inflightBatch = inflightBatch.then(onBatch).catch(() => {});
-		},
-	});
+	const watcher = stopRequested
+		? null
+		: (options.watcherFactory ?? createFileWatcher)({
+				cwd,
+				debounceMs: options.debounceMs ?? DEFAULT_DEBOUNCE_MS,
+				// The override is outside the file set, yet a save must re-render.
+				extraPaths: preview && options.data ? [resolve(cwd, options.data)] : [],
+				onBatch: () => {
+					// Chained rather than fire-and-forget so `close()` can await
+					// the batch already in flight. `onBatch` handles its own
+					// failures; the catch only keeps a surprise rejection from
+					// wedging the chain (and with it, `close()`).
+					inflightBatch = inflightBatch.then(onBatch).catch(() => {});
+				},
+			});
 
 	const close = async (): Promise<void> => {
 		if (closing) return closing;
 		stopped = true;
+		// A pending conflict prompt would hold the batch, and with it the close.
+		prompts.abort();
 		closing = (async () => {
 			// No new batches once the watcher is down…
-			await watcher.close();
+			await watcher?.close();
 			// …and the one already past the `stopped` check finishes
 			// before the SSE responses and the port go away.
 			await inflightBatch;
@@ -732,7 +780,9 @@ export async function startDevSession(
 		return closing;
 	};
 
-	if (options.signal) {
+	if (stopRequested) {
+		await close();
+	} else if (options.signal) {
 		if (options.signal.aborted) {
 			await close();
 		} else {
@@ -854,6 +904,7 @@ export function registerDevCommand(program: Command): void {
 			const preview = opts.preview !== false;
 			// Piped (concurrently, a Procfile) nobody can answer: refuse instead.
 			const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY);
+			let stoppedSeen = false;
 
 			try {
 				if (!preview) checkNoPreviewFlags(template, opts);
@@ -908,7 +959,8 @@ export function registerDevCommand(program: Command): void {
 								console.error(chalk.red(`[${ts}] ✗ ${event.message ?? 'error'}`));
 								break;
 							case 'stopped':
-								console.log(chalk.dim('Dev server stopped.'));
+								// Printed last, after any error that stopped it.
+								stoppedSeen = true;
 								break;
 						}
 					},
@@ -921,5 +973,6 @@ export function registerDevCommand(program: Command): void {
 				process.removeListener('SIGINT', stop);
 				process.removeListener('SIGTERM', stop);
 			}
+			if (stoppedSeen) console.log(chalk.dim('Dev server stopped.'));
 		});
 }

@@ -52,7 +52,18 @@ describe('dev page template', () => {
 		expect(DEV_PAGE_HTML).toContain('id="paused"');
 		expect(DEV_PAGE_HTML).toContain("pausedList.textContent = state.paused.join(', ');");
 		expect(DEV_PAGE_HTML).toContain('pausedBox.hidden = state.paused.length === 0;');
-		expect(DEV_PAGE_HTML).toMatch(/poli sync --keep-mine/);
+		// The full commands, `--` before the paths, as the CLI prints them.
+		expect(DEV_PAGE_HTML).toContain("pausedMine.textContent = 'poli sync --keep-mine -- ' + words;");
+		expect(DEV_PAGE_HTML).toContain(
+			"pausedTheirs.textContent = 'poli sync --take-theirs -- ' + words;"
+		);
+	});
+
+	it('quotes the paths of the banner commands as the CLI does', () => {
+		const source = /function shellWord\(path\) \{[\s\S]*?\n\t\}/.exec(DEV_PAGE_HTML)![0];
+		const shellWord = new Function(`${source}; return shellWord;`)() as (p: string) => string;
+		expect(shellWord('templates/invoice/invoice.html')).toBe('templates/invoice/invoice.html');
+		expect(shellWord("partials/it's mine.html")).toBe("'partials/it'\\''s mine.html'");
 	});
 
 	it('allows its inline script and style by hash, and has no inline code the CSP would block', () => {
