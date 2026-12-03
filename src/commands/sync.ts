@@ -2,11 +2,14 @@ import { Command } from 'commander';
 import type { ApiClient } from '../api-client.js';
 import { resolveCloudContext } from '../cloud-context.js';
 import { confirmLinkPrompt, type LinkTarget } from '../cloud-link.js';
+import { readBases, readPending } from '../draft-bases.js';
 import { resolveConflicts, type Conflict } from '../draft-files.js';
 import { errorToExitCode, ExitCode, UsageError } from '../exit-codes.js';
+import { readProjectManifest } from '../manifest.js';
 import { oneLine, shouldEmitJson } from '../output.js';
 import {
 	createProjectSyncer,
+	readSyncableFiles,
 	SyncConflictError,
 	UnresolvedConflictsError,
 	type ProjectSyncOutcome,
@@ -39,9 +42,10 @@ function quoted(paths: string[]): string {
  * `poli sync`: one sync of the folder with its cloud draft (reconciled
  * first when the folder has no bases), the conflicts named by the flags
  * settled (`resolveConflicts`), then one more sync to send what settling
- * them left to send. Every path a flag names must be an open conflict,
- * checked before any flag is applied. Returns the conflicts still open,
- * which the command reports with exit code 7.
+ * them left to send. Every path a flag names must be an open conflict:
+ * one that cannot be is refused before any request (`couldBeInConflict`),
+ * one that turns out not to be, before any flag is applied. Returns the
+ * conflicts still open, which the command reports with exit code 7.
  */
 export async function executeSync(options: SyncOptions): Promise<SyncResult> {
 	const keepMine = [...new Set(options.keepMine)];
@@ -54,6 +58,23 @@ export async function executeSync(options: SyncOptions): Promise<SyncResult> {
 	}
 
 	const { cwd, homeDir } = options;
+	const flagged = [
+		...keepMine.map((path) => ({ path, choice: 'mine' as const })),
+		...takeTheirs.map((path) => ({ path, choice: 'theirs' as const })),
+	];
+	const { impossible, pending } = await notConflictCandidates(
+		cwd,
+		flagged.map((f) => f.path),
+		homeDir
+	);
+	if (impossible.length > 0) {
+		const inConflict =
+			pending.length > 0
+				? `The files in conflict at the last sync are ${quoted(pending)}.`
+				: 'Run `poli sync` to see the files in conflict.';
+		throw new UsageError(`Not in conflict: ${quoted(impossible)}. ${inConflict}`);
+	}
+
 	const { client, ctx } = await resolveCloudContext({
 		cwd,
 		apiClient: options.apiClient,
@@ -63,8 +84,10 @@ export async function executeSync(options: SyncOptions): Promise<SyncResult> {
 	const syncer = createProjectSyncer({ cwd, client, ctx, homeDir });
 
 	const synced = new Set<string>();
-	/** One sync; the conflicts it leaves open (none when it went through). */
-	async function attempt(run: () => Promise<ProjectSyncOutcome>): Promise<Conflict[]> {
+	/** One sync: what it sent, and the conflicts it leaves open (none when it went through). */
+	async function attempt(
+		run: () => Promise<ProjectSyncOutcome>
+	): Promise<{ changed: boolean; open: Conflict[] }> {
 		let outcome: ProjectSyncOutcome;
 		let open: Conflict[] = [];
 		try {
@@ -75,14 +98,17 @@ export async function executeSync(options: SyncOptions): Promise<SyncResult> {
 			open = err.conflicts;
 		}
 		for (const path of outcome.changedPaths) synced.add(path);
-		return open;
+		return { changed: outcome.changed, open };
 	}
 
-	const open = await attempt(() => syncer.start());
-	const flagged = [
-		...keepMine.map((path) => ({ path, choice: 'mine' as const })),
-		...takeTheirs.map((path) => ({ path, choice: 'theirs' as const })),
-	];
+	let first = await attempt(() => syncer.start());
+	if (!first.changed && first.open.length > 0) {
+		// The API refuses a sync whole: refused for new conflicts, it sent
+		// nothing. They are paused now, so this one sends every other change
+		// and reports them again.
+		first = await attempt(() => syncer.sync());
+	}
+	const open = first.open;
 	if (flagged.length === 0) return { synced: synced.size, conflicts: open };
 
 	const atConflict = new Map(open.map((c) => [c.path, c]));
@@ -105,8 +131,40 @@ export async function executeSync(options: SyncOptions): Promise<SyncResult> {
 	syncer.resume(resolutions.map((r) => r.path).filter((path) => !left.has(path)));
 	// Sends the kept files, and reports any conflict still open: those not
 	// flagged, and a file that moved again since it was reported.
-	const stillOpen = await attempt(() => syncer.sync());
+	const { open: stillOpen } = await attempt(() => syncer.sync());
 	return { synced: synced.size, conflicts: stillOpen };
+}
+
+/**
+ * The flagged paths that cannot be in conflict (and the pending ones), read from the disk and the
+ * base store only, so a typo is refused before any request. With bases, a
+ * sync reports a conflict only for a path it sends (changed, deleted or
+ * added since the base) or one already pending; anything else is not one.
+ * A folder with no bases (or not linked) checks nothing here: the sync
+ * reconciles it first.
+ */
+async function notConflictCandidates(
+	cwd: string,
+	paths: string[],
+	homeDir: string | undefined
+): Promise<{ impossible: string[]; pending: string[] }> {
+	const none = { impossible: [], pending: [] };
+	if (paths.length === 0) return none;
+	const projectId = (await readProjectManifest(cwd)).cloud?.projectId;
+	if (!projectId) return none;
+	const bases = await readBases(cwd, projectId, homeDir);
+	if (!bases) return none;
+	const pendingPaths = ((await readPending(cwd, projectId, homeDir)) ?? []).map((p) => p.path);
+	const pending = new Set(pendingPaths);
+	const local = await readSyncableFiles(cwd);
+	const impossible = paths.filter((path) => {
+		if (pending.has(path)) return false;
+		const base = bases[path];
+		const hash = local.hashes.get(path);
+		if (base) return hash !== undefined && hash === base.local;
+		return hash === undefined;
+	});
+	return { impossible, pending: pendingPaths };
 }
 
 /**

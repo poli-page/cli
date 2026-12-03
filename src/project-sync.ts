@@ -326,9 +326,14 @@ export interface ProjectSyncer {
 const MAX_SETTLE_ROUNDS = 3;
 
 /**
- * A sync that still has unresolved conflicts: their paths were left out,
- * every other change was sent (`outcome`). Thrown by every sync while the
- * folder has pending conflicts, so none goes unreported.
+ * A sync that still has unresolved conflicts. Thrown in two cases, so none
+ * goes unreported:
+ *
+ * - the API refused the sync for conflicts it had not reported before:
+ *   nothing was sent (`outcome.changed` is `false`), and the conflicts are
+ *   now pending and paused, so the next sync sends every other change;
+ * - the folder already had pending conflicts: their paths were left out
+ *   and every other change was sent (`outcome`).
  */
 export class SyncConflictError extends DraftConflictError {
 	constructor(

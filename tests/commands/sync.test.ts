@@ -151,6 +151,78 @@ describe('poli sync', () => {
 		expect(await readPending(dir, PROJECT_ID, home)).toEqual(pendingBefore);
 	});
 
+	it('refuses a typo before any request', async () => {
+		await conflictOn(INVOICE);
+		await sync();
+		calls.length = 0;
+
+		const err = await sync(['templates/invoice/invoce.html']).catch((e: unknown) => e);
+
+		expect(errorToExitCode(err)).toBe(2);
+		expect((err as Error).message).toContain('templates/invoice/invoce.html');
+		expect(calls).toEqual([]);
+	});
+
+	it('refuses, with no flag applied, a changed path the sync finds not in conflict', async () => {
+		await conflictOn(INVOICE);
+		await writeFile(join(dir, 'tailwind.css'), 'body{color:red}');
+
+		const err = await sync([], ['tailwind.css']).catch((e: unknown) => e);
+
+		expect(errorToExitCode(err)).toBe(2);
+		expect((err as Error).message).toMatch(/Not in conflict: "tailwind\.css"\. The files in conflict are "templates\/invoice\/invoice\.html"/);
+		// Synced as a plain change, not taken from the draft.
+		expect(await readFile(join(dir, 'tailwind.css'), 'utf-8')).toBe('body{color:red}');
+		expect(draft.files.get('tailwind.css')?.toString()).toBe('body{color:red}');
+		expect(await readFile(join(dir, INVOICE), 'utf-8')).toBe(`mine ${INVOICE}`);
+	});
+
+	it('a new conflict does not hold back the other changes', async () => {
+		await conflictOn(INVOICE);
+		await mkdir(join(dir, 'partials'), { recursive: true });
+		await writeFile(join(dir, 'partials', 'footer.html'), '<footer/>');
+		const { out } = captureOutput();
+
+		await runSync({ json: true }, { cwd: dir, apiClient: client, homeDir: home });
+
+		expect(process.exitCode).toBe(7);
+		const result = JSON.parse(out.join('\n'));
+		expect(result.synced).toBe(1);
+		expect(result.conflicts.map((c: { path: string }) => c.path)).toEqual([INVOICE]);
+		expect(draft.files.get('partials/footer.html')?.toString()).toBe('<footer/>');
+		expect(draft.files.get(INVOICE)?.toString()).toBe(`theirs ${INVOICE}`);
+	});
+
+	it('--take-theirs on a file the cloud changed again stays in conflict', async () => {
+		await conflictOn(INVOICE);
+		// The draft's file changes on every listing: whichever listing reported
+		// the conflict, the one --take-theirs checks before writing sees another.
+		let version = 0;
+		const listDraftFiles = client.listDraftFiles;
+		client = createFakeApiClient({
+			getOrganizations: client.getOrganizations,
+			listProjects: client.listProjects,
+			patchFiles: client.patchFiles,
+			listDraftFiles: async (...args) => {
+				draft.files.set(INVOICE, Buffer.from(`theirs ${INVOICE} v${++version}`));
+				return listDraftFiles(...args);
+			},
+		});
+		const { err } = captureOutput();
+
+		const program = createProgram();
+		const cmd = program.commands.find((c) => c.name() === 'sync')!;
+		cmd.action((opts) => runSync(opts, { cwd: dir, apiClient: client, homeDir: home }));
+		await program.parseAsync(['sync', '--take-theirs', '--', INVOICE, '--json'], {
+			from: 'user',
+		});
+
+		expect(process.exitCode).toBe(7);
+		expect(err.join('\n')).toContain(`poli sync --take-theirs -- ${INVOICE}`);
+		expect(await readFile(join(dir, INVOICE), 'utf-8')).toBe(`mine ${INVOICE}`);
+		expect((await readPending(dir, PROJECT_ID, home))?.map((p) => p.path)).toEqual([INVOICE]);
+	});
+
 	it('a path in both flags exits 2', async () => {
 		await conflictOn(INVOICE);
 		calls.length = 0;

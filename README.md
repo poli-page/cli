@@ -321,7 +321,7 @@ poli sync --take-theirs -- tailwind.css                      # settle it with th
 
 #### Conflicts
 
-A file changed both here and in the cloud draft since the last sync (by a teammate, the editor or another machine) is a conflict: the sync leaves it out, sends every other change, and the file stays out of every sync until it is settled. A file whose bytes are the same on both sides is not one.
+A file changed both here and in the cloud draft since the last sync (by a teammate, the editor or another machine) is a conflict: nothing is overwritten, `poli sync` still sends every other change, and the file stays out of every sync until it is settled. A file whose bytes are the same on both sides is not one.
 
 - `poli dev` in a terminal asks for each file: **Keep mine**, **Take the cloud's** or **Skip for now** (left out for the session, listed in the status line and on the preview page).
 - `poli dev` without a terminal (piped, `concurrently`, a Procfile) and `poli sync` print the files and the commands that settle them, then exit `7`:
