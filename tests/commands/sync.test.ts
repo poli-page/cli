@@ -278,6 +278,24 @@ describe('poli sync', () => {
 		expect(await readPending(dir, PROJECT_ID, home)).toEqual([]);
 	});
 
+	it('marks a file only the draft has: keep-mine deletes it from the draft', async () => {
+		draft.files.set('partials/footer.html', Buffer.from('<footer/>'));
+		const { out, err } = captureOutput();
+
+		await runSync({ json: true }, { cwd: dir, apiClient: client, homeDir: home });
+
+		expect(process.exitCode).toBe(7);
+		// The JSON keeps its documented shape.
+		expect(JSON.parse(out.join('\n')).conflicts).toEqual([
+			{ path: 'partials/footer.html', remoteSha256: expect.stringMatching(/^[0-9a-f]{64}$/) },
+		]);
+		const message = err.join('\n').split('\n');
+		expect(message[0]).toBe('1 file(s) differ from the cloud draft:');
+		expect(message[1]).toBe(
+			'  partials/footer.html (not in this folder: keep-mine deletes it from the draft)'
+		);
+	});
+
 	describe('when the API cannot be reached', () => {
 		/** Real `setImmediate`: only `setTimeout` is faked, so file I/O still runs. */
 		async function until(condition: () => boolean): Promise<void> {

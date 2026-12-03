@@ -237,7 +237,11 @@ describe('createProjectSyncer', () => {
 
 		expect(err).toBeInstanceOf(DraftConflictError);
 		expect((err as DraftConflictError).conflicts).toEqual([
-			{ path: 'templates/invoice/invoice.html', remoteSha256: hex('<h1>theirs</h1>') },
+			{
+				path: 'templates/invoice/invoice.html',
+				remoteSha256: hex('<h1>theirs</h1>'),
+				localSha256: hex('<h1>mine</h1>'),
+			},
 		]);
 		expect(syncer.paused()).toEqual(['templates/invoice/invoice.html']);
 
@@ -259,15 +263,18 @@ describe('createProjectSyncer', () => {
 		const first = await createProjectSyncer({ cwd: dir, client, ctx, homeDir: home })
 			.start()
 			.catch((e: unknown) => e);
-		expect((first as DraftConflictError).conflicts).toEqual([
-			{ path: 'partials/footer.html', remoteSha256: hex('<footer/>') },
-		]);
+		// Not in this folder, and found by the reconciliation.
+		const footer = {
+			path: 'partials/footer.html',
+			remoteSha256: hex('<footer/>'),
+			localSha256: null,
+			reconciled: true,
+		};
+		expect((first as DraftConflictError).conflicts).toEqual([footer]);
 
 		const later = createProjectSyncer({ cwd: dir, client, ctx, homeDir: home });
 		const again = await later.sync().catch((e: unknown) => e);
-		expect((again as DraftConflictError).conflicts).toEqual([
-			{ path: 'partials/footer.html', remoteSha256: hex('<footer/>') },
-		]);
+		expect((again as DraftConflictError).conflicts).toEqual([footer]);
 		expect(later.paused()).toEqual(['partials/footer.html']);
 
 		// A later process takes the cloud's file.
@@ -304,7 +311,12 @@ describe('createProjectSyncer', () => {
 		const err = await syncer.sync().catch((e: unknown) => e);
 		expect(err).toBeInstanceOf(SyncConflictError);
 		expect((err as SyncConflictError).conflicts).toEqual([
-			{ path: 'tailwind.css', remoteSha256: hex('body{color:blue}') },
+			{
+				path: 'tailwind.css',
+				remoteSha256: hex('body{color:blue}'),
+				localSha256: hex('body{}'),
+				reconciled: true,
+			},
 		]);
 		expect(draft.files.get('templates/invoice/invoice.html')!.toString()).toBe('<h1>v1</h1>');
 	});
@@ -325,8 +337,9 @@ describe('createProjectSyncer', () => {
 			{ path: html, baseSha256: hex(`server ${html}`) },
 			{ path: mock, baseSha256: hex(`server ${mock}`) },
 		]);
+		// Deleted here: keeping mine deletes it from the draft.
 		expect((err as DraftConflictError).conflicts).toEqual([
-			{ path: mock, remoteSha256: hex('{"a":2}') },
+			{ path: mock, remoteSha256: hex('{"a":2}'), localSha256: null },
 		]);
 		expect(draft.files.get(mock)!.toString()).toBe('{"a":2}');
 		expect(draft.files.has(html)).toBe(true);
@@ -396,6 +409,8 @@ describe('createProjectSyncer', () => {
 		expect(conflict).toEqual({
 			path: 'partials/footer.html',
 			remoteSha256: hex('<footer>v2</footer>'),
+			localSha256: null,
+			reconciled: true,
 		});
 
 		// Taking the cloud's with the reported hash succeeds at once.
@@ -602,5 +617,26 @@ describe('UnresolvedConflictsError', () => {
 			"Or take the cloud's:",
 			"  poli sync --take-theirs -- tailwind.css 'partials/it'\\''s mine.html'",
 		]);
+	});
+
+	it('marks a file this folder does not have: keep-mine deletes it from the draft', () => {
+		const err = new UnresolvedConflictsError([
+			{ path: 'partials/footer.html', remoteSha256: 'a'.repeat(64), localSha256: null },
+			{ path: 'tailwind.css', remoteSha256: 'a'.repeat(64), localSha256: 'b'.repeat(64) },
+		]);
+
+		expect(err.message.split('\n').slice(0, 3)).toEqual([
+			'2 file(s) changed both here and in the cloud draft since the last sync:',
+			'  partials/footer.html (not in this folder: keep-mine deletes it from the draft)',
+			'  tailwind.css',
+		]);
+	});
+
+	it('says files found by the reconciliation differ from the cloud draft', () => {
+		const err = new UnresolvedConflictsError([
+			{ path: 'tailwind.css', remoteSha256: 'a'.repeat(64), localSha256: 'b'.repeat(64), reconciled: true },
+		]);
+
+		expect(err.message.split('\n')[0]).toBe('1 file(s) differ from the cloud draft:');
 	});
 });

@@ -774,8 +774,16 @@ describe('poli dev', () => {
 			);
 			await waitFor(() => session.getState().status === 'idle', 'the batch to settle');
 			expect(resolveConflict.mock.calls.map(([c]) => c)).toEqual([
-				{ path: 'tailwind.css', remoteSha256: hex('body{color:blue}') },
-				{ path: INVOICE, remoteSha256: hex('<h1>theirs</h1>') },
+				{
+					path: 'tailwind.css',
+					remoteSha256: hex('body{color:blue}'),
+					localSha256: hex('body{color:red}'),
+				},
+				{
+					path: INVOICE,
+					remoteSha256: hex('<h1>theirs</h1>'),
+					localSha256: hex('<h1>mine</h1>'),
+				},
 			]);
 			expect(await readFile(join(projectDir, 'tailwind.css'), 'utf-8')).toBe(
 				'body{color:blue}'
@@ -818,6 +826,7 @@ describe('poli dev', () => {
 			expect(resolveConflict.mock.calls[1]![0]).toEqual({
 				path: INVOICE,
 				remoteSha256: hex('<h1>theirs again</h1>'),
+				localSha256: hex('<h1>mine</h1>'),
 			});
 			await waitFor(() => session.getState().status === 'idle', 'the batch to settle');
 			expect(await readFile(join(projectDir, INVOICE), 'utf-8')).toBe('<h1>theirs again</h1>');

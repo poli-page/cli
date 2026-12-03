@@ -218,7 +218,8 @@ export async function runSync(
 			takeTheirs: flagPaths('--take-theirs', opts.takeTheirs),
 		});
 		if (shouldEmitJson(opts)) {
-			console.log(JSON.stringify(result, null, 2));
+			const conflicts = result.conflicts.map(({ path, remoteSha256 }) => ({ path, remoteSha256 }));
+			console.log(JSON.stringify({ synced: result.synced, conflicts }, null, 2));
 		} else if (result.synced > 0) {
 			console.log(chalk.green(`✓ Synced ${result.synced} file(s) to the cloud draft`));
 		} else if (result.conflicts.length === 0) {

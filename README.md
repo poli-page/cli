@@ -313,7 +313,7 @@ poli sync --keep-mine -- templates/invoice/invoice.html      # settle a conflict
 poli sync --take-theirs -- tailwind.css                      # settle it with the draft's file
 ```
 
-- `--keep-mine <path...>`: your files win: each is sent over the draft's (a file the draft deleted is sent as new).
+- `--keep-mine <path...>`: your files win: each is sent over the draft's (a file the draft deleted is sent as new, and a file you do not have is deleted from the draft).
 - `--take-theirs <path...>`: the draft's files win: each replaces yours (for `poli-page.json`, the fields the API stores; your `cloud:` block and other keys stay), or your file is deleted when the draft deleted it. A file that changed again, in the draft or here, since the conflict was reported is not written and stays in conflict.
 - Put `--` before the paths so none is read as a flag. Every path must be an open conflict: one that is not, or a path given to both flags, exits `2` with no flag applied.
 - Conflicts left: printed with the two commands that settle them, exit `7`.
@@ -322,9 +322,10 @@ poli sync --take-theirs -- tailwind.css                      # settle it with th
 
 #### Conflicts
 
-A file changed both here and in the cloud draft since the last sync (by a teammate, the editor or another machine) is a conflict: nothing is overwritten, `poli sync` still sends every other change, and the file stays out of every sync until it is settled. A file whose bytes are the same on both sides is not one.
+A file changed both here and in the cloud draft since the last sync (by a teammate, the editor or another machine) is a conflict: nothing is overwritten, `poli sync` still sends every other change, and the file stays out of every sync until it is settled. A file whose bytes are the same on both sides is not one. A file found by the reconciliation of a folder with no [draft bases](#draft-bases) is said to differ from the cloud draft: nobody knows which side changed it.
 
-- `poli dev` in a terminal asks for each file: **Keep mine**, **Take the cloud's** or **Skip for now** (left out for the session, listed in the status line and on the preview page).
+- `poli dev` in a terminal asks for each file: **Keep mine**, **Take the cloud's** or **Skip for now** (left out for the session, listed in the status line and on the preview page). A file the draft has and this folder does not (deleted here, or never synced) is asked with **Keep mine (delete it from the draft)**, and **Skip for now** as the default.
+- In the printed list, such a file is marked `(not in this folder: keep-mine deletes it from the draft)`.
 - `poli dev` without a terminal (piped, `concurrently`, a Procfile) and `poli sync` print the files and the commands that settle them, then exit `7`:
 
 ```

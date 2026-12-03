@@ -342,6 +342,9 @@ const MAX_SETTLE_ROUNDS = 3;
  *   and every other change was sent (`outcome`).
  */
 export class SyncConflictError extends DraftConflictError {
+	/** With `localSha256` (and `reconciled`), which the API's list does not carry. */
+	override readonly conflicts: Conflict[];
+
 	constructor(
 		conflicts: Conflict[],
 		readonly outcome: ProjectSyncOutcome
@@ -351,6 +354,7 @@ export class SyncConflictError extends DraftConflictError {
 			undefined,
 			{ error: 'DRAFT_CONFLICT', conflicts }
 		);
+		this.conflicts = conflicts;
 	}
 }
 
@@ -369,10 +373,18 @@ export class UnresolvedConflictsError extends DraftConflictError {
 		// Server-supplied paths: one line each, no control character.
 		const paths = conflicts.map((c) => oneLine(c.path));
 		const words = paths.map(shellWord).join(' ');
+		// A reconciliation cannot tell which side changed a file.
+		const header = conflicts.some((c) => c.reconciled)
+			? `${paths.length} file(s) differ from the cloud draft:`
+			: `${paths.length} file(s) changed both here and in the cloud draft since the last sync:`;
 		super(
 			[
-				`${paths.length} file(s) changed both here and in the cloud draft since the last sync:`,
-				...paths.map((p) => `  ${p}`),
+				header,
+				...conflicts.map((c, i) =>
+					isNotHere(c)
+						? `  ${paths[i]} (not in this folder: keep-mine deletes it from the draft)`
+						: `  ${paths[i]}`
+				),
 				'Keep your version:',
 				`  poli sync --keep-mine -- ${words}`,
 				"Or take the cloud's:",
@@ -388,8 +400,24 @@ function byPath(a: { path: string }, b: { path: string }): number {
 	return a.path < b.path ? -1 : a.path > b.path ? 1 : 0;
 }
 
-function asConflicts(pending: PendingConflict[]): Conflict[] {
-	return pending.map(({ path, remoteSha256 }) => ({ path, remoteSha256 })).sort(byPath);
+/**
+ * A conflict on a file the draft has and this folder does not: keeping
+ * "mine" deletes it from the draft.
+ */
+export function isNotHere(conflict: Conflict): boolean {
+	return conflict.localSha256 === null && conflict.remoteSha256 !== null;
+}
+
+/** Pending conflicts as reported, each with the local file's hash now (`null`: not here). */
+function asConflicts(pending: PendingConflict[], local: SyncableFiles): Conflict[] {
+	return pending
+		.map(({ path, remoteSha256, reconciled }) => ({
+			path,
+			remoteSha256,
+			localSha256: local.hashes.get(path) ?? null,
+			...(reconciled ? { reconciled } : {}),
+		}))
+		.sort(byPath);
 }
 
 /** `templates/{slug}/{slug}.html`: the API deletes `{slug}.json` with it. */
@@ -554,14 +582,15 @@ export function createProjectSyncer(options: ProjectSyncerOptions): ProjectSynce
 				if (!(err instanceof DraftConflictError)) throw err;
 				const left = await settleConflicts(ctx, cwd, client, err.conflicts, local, homeDir);
 				if (left.length > 0) {
-					const added = left.map((c) => ({
-						...c,
-						localSha256: local.hashes.get(c.path) ?? null,
+					const added = left.map(({ path, remoteSha256 }) => ({
+						path,
+						remoteSha256,
+						localSha256: local.hashes.get(path) ?? null,
 					}));
 					await updateBases(cwd, ctx.projectId, { addPending: added }, homeDir);
 					for (const { path } of left) pausedPaths.add(path);
 					const reported = new Map(
-						[...asConflicts(pending), ...left].map((c) => [c.path, c])
+						[...asConflicts(pending, local), ...added].map((c) => [c.path, c])
 					);
 					throw new SyncConflictError([...reported.values()].sort(byPath), {
 						changed: false,
@@ -582,7 +611,9 @@ export function createProjectSyncer(options: ProjectSyncerOptions): ProjectSynce
 				({ bases, pending } = await loadBases());
 				continue;
 			}
-			if (pending.length > 0) throw new SyncConflictError(asConflicts(pending), outcome);
+			if (pending.length > 0) {
+				throw new SyncConflictError(asConflicts(pending, local), outcome);
+			}
 			return outcome;
 		}
 	}

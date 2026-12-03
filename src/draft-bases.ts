@@ -18,11 +18,14 @@ export interface DraftBase {
  * and reports it again until it is resolved, in this process or a later
  * one. `remoteSha256` is the draft's hash at conflict time (`null`: no such
  * file); `localSha256` the local file's (`null`: no local file), when known.
+ * `reconciled`: found by the reconciliation of a folder with no bases, so
+ * nobody knows which side changed the file.
  */
 export interface PendingConflict {
 	path: string;
 	remoteSha256: string | null;
 	localSha256?: string | null;
+	reconciled?: true;
 }
 
 interface FolderEntry {
@@ -77,7 +80,8 @@ function parsePending(raw: unknown): PendingConflict[] | null {
 			!isRecord(item) ||
 			typeof item.path !== 'string' ||
 			!isHashOrNull(item.remoteSha256) ||
-			!(item.localSha256 === undefined || isHashOrNull(item.localSha256))
+			!(item.localSha256 === undefined || isHashOrNull(item.localSha256)) ||
+			!(item.reconciled === undefined || item.reconciled === true)
 		) {
 			return null;
 		}
@@ -87,9 +91,10 @@ function parsePending(raw: unknown): PendingConflict[] | null {
 }
 
 function copyPending(p: PendingConflict): PendingConflict {
-	return p.localSha256 === undefined
-		? { path: p.path, remoteSha256: p.remoteSha256 }
-		: { path: p.path, remoteSha256: p.remoteSha256, localSha256: p.localSha256 };
+	const copy: PendingConflict = { path: p.path, remoteSha256: p.remoteSha256 };
+	if (p.localSha256 !== undefined) copy.localSha256 = p.localSha256;
+	if (p.reconciled === true) copy.reconciled = true;
+	return copy;
 }
 
 /** A malformed file, version or entry is treated as absent: the next write replaces it. */

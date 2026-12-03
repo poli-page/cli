@@ -8,6 +8,7 @@ import { confirmLinkPrompt, type LinkTarget } from '../cloud-link.js';
 import { createFileWatcher, type FileWatcher, type FileWatcherOptions } from '../file-watcher.js';
 import {
 	createProjectSyncer,
+	isNotHere,
 	listProjectFiles,
 	SyncConflictError,
 	UnresolvedConflictsError,
@@ -137,7 +138,9 @@ export interface DevSession {
 /**
  * The `select` prompt `poli dev` asks a conflict with, in a terminal. The
  * session's signal cancels it (`AbortPromptError`); Ctrl-C rejects it with
- * `ExitPromptError`, as the prompt holds stdin in raw mode.
+ * `ExitPromptError`, as the prompt holds stdin in raw mode. A file this
+ * folder does not have is asked with "Skip for now" as the default: keeping
+ * "mine" deletes it from the draft.
  */
 export async function conflictPrompt(
 	conflict: Conflict,
@@ -145,12 +148,28 @@ export async function conflictPrompt(
 ): Promise<ConflictChoice> {
 	const { select } = await import('@inquirer/prompts');
 	const path = oneLine(conflict.path);
+	if (isNotHere(conflict)) {
+		return select<ConflictChoice>(
+			{
+				message: `${path} is in the cloud draft but not in this folder (deleted here, or never synced).`,
+				choices: [
+					{ name: 'Keep mine (delete it from the draft)', value: 'mine' },
+					{ name: "Take the cloud's", value: 'theirs' },
+					{ name: 'Skip for now', value: 'skip' },
+				],
+				default: 'skip',
+			},
+			{ signal: context.signal }
+		);
+	}
 	return select<ConflictChoice>(
 		{
 			message:
 				conflict.remoteSha256 === null
 					? `${path} was deleted in the cloud draft and changed here.`
-					: `${path} changed both here and in the cloud draft.`,
+					: conflict.reconciled
+						? `${path} differs from the cloud draft.`
+						: `${path} changed both here and in the cloud draft.`,
 			choices: [
 				{ name: 'Keep mine', value: 'mine' },
 				{ name: "Take the cloud's", value: 'theirs' },

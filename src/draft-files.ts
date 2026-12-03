@@ -232,9 +232,16 @@ export async function downloadDraft(
 
 /**
  * A file the draft and the folder disagree on: `remoteSha256` is the
- * draft's hash, `null` when the draft has no such file.
+ * draft's hash, `null` when the draft has no such file. A conflict the
+ * sync reports also says, in `localSha256`, whether this folder has the
+ * file (`null`: it does not, so keeping "mine" deletes it from the draft),
+ * and `reconciled` when the reconciliation of a folder with no bases found
+ * it (nobody knows which side changed it).
  */
-export type Conflict = DraftConflict;
+export interface Conflict extends DraftConflict {
+	localSha256?: string | null;
+	reconciled?: true;
+}
 
 /**
  * A path from the server the sync may compare, write or delete: in the
@@ -306,6 +313,7 @@ export async function reconcileDraft(
 	const pending: PendingConflict[] = conflicts.map((c) => ({
 		...c,
 		localSha256: local.hashes.get(c.path) ?? null,
+		reconciled: true,
 	}));
 	await writeBases(cwd, ctx.projectId, bases, homeDir, pending);
 	return conflicts;
