@@ -16,6 +16,7 @@ import {
 	InvalidApiKeyError,
 	ApiKeyExpiredError,
 	ProjectOutOfScopeError,
+	DraftConflictError,
 } from '../src/api-client.js';
 
 describe('ExitCode constants (cli-spec §1.2)', () => {
@@ -139,5 +140,14 @@ describe('errorToExitCode', () => {
 	it('returns INCONSISTENT (1) for non-Error throws', () => {
 		expect(errorToExitCode('a string')).toBe(ExitCode.INCONSISTENT);
 		expect(errorToExitCode(42)).toBe(ExitCode.INCONSISTENT);
+	});
+
+	it('errorToExitCode maps DraftConflictError to 7', () => {
+		const err = new DraftConflictError('conflict', undefined, {
+			error: 'DRAFT_CONFLICT',
+			conflicts: [{ path: 'a.html', remoteSha256: null }],
+		});
+		expect(ExitCode.CONFLICT).toBe(7);
+		expect(errorToExitCode(err)).toBe(7);
 	});
 });

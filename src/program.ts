@@ -8,8 +8,9 @@ import { registerLinkCommands } from './commands/link.js';
 import { registerPublishCommand } from './commands/publish.js';
 import { registerEnvCommands } from './commands/env.js';
 import { registerDocumentsCommands } from './commands/documents/index.js';
-import { registerWatchCommand } from './commands/watch.js';
-import { registerDevCommand } from './commands/dev.js';
+import { registerDevCommand, registerRemovedWatchCommand } from './commands/dev.js';
+import { registerCloneCommand } from './commands/clone.js';
+import { registerSyncCommand } from './commands/sync.js';
 import { readCredentials } from './credentials.js';
 import { readManifest } from './manifest.js';
 import { apiOrigin, DEFAULT_API_URL, setLoginApiUrl } from './api-origin.js';
@@ -64,11 +65,13 @@ export function createProgram() {
 	registerRenderCommand(program);
 	registerAuthCommands(program);
 	registerLinkCommands(program);
+	registerCloneCommand(program);
 	registerPublishCommand(program);
 	registerEnvCommands(program);
 	registerDocumentsCommands(program);
-	registerWatchCommand(program);
 	registerDevCommand(program);
+	registerRemovedWatchCommand(program);
+	registerSyncCommand(program);
 
 	return program;
 }

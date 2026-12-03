@@ -1,5 +1,8 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { createApiClient } from '../src/api-client.js';
+import { ApiError, DraftConflictError, createApiClient } from '../src/api-client.js';
+
+const H1 = 'a'.repeat(64);
+const H2 = 'b'.repeat(64);
 
 function mockFetchOnce(
 	status: number,
@@ -30,7 +33,7 @@ describe('api-client patchFiles', () => {
 			deleted: ['templates/old/old.html'],
 		});
 
-		expect(result).toEqual({ syncedAt: '2026-05-06T10:00:00.000Z' });
+		expect(result).toEqual({ syncedAt: '2026-05-06T10:00:00.000Z', files: [] });
 
 		const [url, init] = fetchMock.mock.calls[0];
 		expect(url).toBe('https://api.poli.page/api/organizations/org_1/projects/proj_1/files');
@@ -96,4 +99,92 @@ describe('api-client patchFiles', () => {
 			expect(fetchMock).not.toHaveBeenCalled();
 		}
 	);
+
+	it('patchFiles sends bases and object deletions', async () => {
+		const fetchMock = mockFetchOnce(200, { syncedAt: '2026-05-06T10:00:00.000Z', files: [] });
+		const client = createApiClient('https://api.poli.page');
+		await client.patchFiles('sess-tok', 'org_1', 'proj_1', {
+			added: [{ path: 'a.html', encoding: 'utf8', content: 'x', baseSha256: null }],
+			modified: [{ path: 'b.html', encoding: 'utf8', content: 'y', baseSha256: H1 }],
+			deleted: [{ path: 'c.html', baseSha256: H2 }],
+		});
+		const body = JSON.parse((fetchMock.mock.calls[0][1] as RequestInit).body as string);
+		expect(body.added[0].baseSha256).toBeNull();
+		expect(body.modified[0].baseSha256).toBe(H1);
+		expect(body.deleted).toEqual([{ path: 'c.html', baseSha256: H2 }]);
+	});
+
+	it('parses files from the answer', async () => {
+		mockFetchOnce(200, {
+			syncedAt: '2026-05-06T10:00:00.000Z',
+			files: [{ path: 'a.html', sha256: H1 }],
+		});
+		const client = createApiClient('https://api.poli.page');
+		const result = await client.patchFiles('s', 'org_1', 'proj_1', {
+			added: [],
+			modified: [],
+			deleted: [],
+		});
+		expect(result.files).toEqual([{ path: 'a.html', sha256: H1 }]);
+	});
+
+	it('rejects a synced file with a malformed hash', async () => {
+		mockFetchOnce(200, {
+			syncedAt: '2026-05-06T10:00:00.000Z',
+			files: [{ path: 'a.html', sha256: 'NOPE' }],
+		});
+		const client = createApiClient('https://api.poli.page');
+		await expect(
+			client.patchFiles('s', 'org_1', 'proj_1', { added: [], modified: [], deleted: [] })
+		).rejects.toThrow(/unexpected/i);
+	});
+
+	it('throws DraftConflictError with conflicts on DRAFT_CONFLICT', async () => {
+		mockFetchOnce(409, {
+			error: 'DRAFT_CONFLICT',
+			conflicts: [
+				{ path: 'a.html', remoteSha256: H1 },
+				{ path: 'gone.html', remoteSha256: null },
+			],
+			requestId: 'r1',
+		});
+		const client = createApiClient('https://api.poli.page');
+		const err = await client
+			.patchFiles('s', 'org_1', 'proj_1', { added: [], modified: [], deleted: [] })
+			.catch((e: unknown) => e);
+		expect(err).toBeInstanceOf(DraftConflictError);
+		const conflict = err as DraftConflictError;
+		expect(conflict.httpStatus).toBe(409);
+		expect(conflict.exitCode).toBe(7);
+		expect(conflict.conflicts).toEqual([
+			{ path: 'a.html', remoteSha256: H1 },
+			{ path: 'gone.html', remoteSha256: null },
+		]);
+	});
+
+	it('reports a malformed conflict list as a clear error, not a conflict', async () => {
+		mockFetchOnce(409, {
+			error: 'DRAFT_CONFLICT',
+			conflicts: [{ path: 'a.html', remoteSha256: 'short' }],
+		});
+		const client = createApiClient('https://api.poli.page');
+		const err = await client
+			.patchFiles('s', 'org_1', 'proj_1', { added: [], modified: [], deleted: [] })
+			.catch((e: unknown) => e);
+		expect(err).toBeInstanceOf(ApiError);
+		expect(err).not.toBeInstanceOf(DraftConflictError);
+		expect((err as Error).message).toMatch(/unexpected/i);
+	});
+
+	it('keeps other 409 codes as ordinary errors with the body attached', async () => {
+		mockFetchOnce(409, { error: 'TRANSFER_IN_PROGRESS', requestId: 'r2' });
+		const client = createApiClient('https://api.poli.page');
+		const err = await client
+			.patchFiles('s', 'org_1', 'proj_1', { added: [], modified: [], deleted: [] })
+			.catch((e: unknown) => e);
+		expect(err).toBeInstanceOf(ApiError);
+		expect(err).not.toBeInstanceOf(DraftConflictError);
+		expect((err as ApiError).code).toBe('TRANSFER_IN_PROGRESS');
+		expect((err as ApiError).body).toEqual({ error: 'TRANSFER_IN_PROGRESS', requestId: 'r2' });
+	});
 });

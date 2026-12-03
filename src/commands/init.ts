@@ -21,14 +21,8 @@ import { errorToExitCode, ExitCode } from '../exit-codes.js';
 import { shouldEmitJson } from '../output.js';
 import { resolveWritable, safeWriteFile } from '../security/paths.js';
 import { recordLink } from '../cloud-link.js';
-
-function toKebabCase(name: string): string {
-	return name
-		.trim()
-		.toLowerCase()
-		.replace(/[^a-z0-9]+/g, '-')
-		.replace(/^-+|-+$/g, '');
-}
+import { forgetBases } from '../draft-bases.js';
+import { toKebabCase } from '../slug.js';
 
 const TAILWIND_CSS_TEMPLATE = `@import 'tailwindcss';
 
@@ -230,6 +224,11 @@ export async function executeInitStarter(
 	// --force may write over an existing poli-page.json: refuse a symlink.
 	await resolveWritable(projectDir, MANIFEST_FILENAME);
 	await mkdir(projectDir, { recursive: true });
+	// Bases an earlier link of this folder left describe other files: without
+	// them, the next `poli dev` or `poli sync` reconciles with the draft
+	// instead of sending the starter over it. Forgotten before the first
+	// write, so no failure past this point can leave them behind.
+	await forgetBases(projectDir, undefined, options.homeDir);
 	for (const file of writes) {
 		await safeWriteFile(projectDir, file.path, file.content);
 	}
@@ -338,7 +337,9 @@ async function runInitStarter(name: string | undefined, opts: InitCommandOptions
 		console.log();
 		console.log(`  ${chalk.bold('Next steps:')}`);
 		console.log(`  ${chalk.cyan(`cd ${name ?? opts.starter}`)}`);
-		console.log(`  ${chalk.cyan('poli watch')}  — live sync of your edits to the cloud draft`);
+		console.log(
+			`  ${chalk.cyan('poli dev --no-preview')}  - live sync of your edits to the cloud draft`
+		);
 		console.log(
 			`  ${chalk.cyan('poli publish --env sandbox')}  — publish the project to the sandbox environment`
 		);

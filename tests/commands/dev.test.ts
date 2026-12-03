@@ -1,10 +1,12 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { createHash } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
-import { mkdtemp, rm, writeFile, mkdir, utimes } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat, writeFile, mkdir, utimes } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
 	startDevSession,
+	executeDev,
 	extractErrorPosition,
 	attributeChangedTemplate,
 	pickFollowTarget,
@@ -18,8 +20,15 @@ import { writeCredentials } from '../../src/credentials.js';
 import { isLinkConfirmed, recordLink } from '../../src/cloud-link.js';
 import { readManifest, writeManifest } from '../../src/manifest.js';
 import { setupTemplate } from '../helpers/setup-template.js';
+import { stubHome } from '../helpers/fake-home.js';
 import { createFakeApiClient } from '../helpers/fake-api-client.js';
 import { plantImagesOverTotalLimit } from '../helpers/over-limit-project.js';
+import {
+	createFakeDraft,
+	mirrorFolder,
+	withFakeDraft,
+	type FakeDraft,
+} from '../helpers/fake-draft.js';
 import { MANIFEST_FILENAME } from '../../src/constants.js';
 import {
 	ApiError,
@@ -40,6 +49,10 @@ interface StubOptions {
 	patchBodies?: PatchFilesBody[];
 	draftImpl?: (payload: Record<string, unknown>) => Promise<Buffer>;
 	patchImpl?: (body: PatchFilesBody) => Promise<{ syncedAt: string }>;
+	/** The cloud draft; empty by default. */
+	draft?: FakeDraft;
+	/** `list` and `patch`, in the order the draft routes are called. */
+	draftRouteCalls?: string[];
 }
 
 function fakePdf(label: string): Buffer {
@@ -51,6 +64,15 @@ function fakePdf(label: string): Buffer {
  * through the shared fake.
  */
 function makeStubClient(options: StubOptions = {}): ApiClient {
+	// An empty draft unless given: the start-up sync sends every local file as new.
+	const draft = options.draft ?? createFakeDraft();
+	const backed = withFakeDraft(draft, {
+		patchFiles: async (_session, _orgId, _projectId, body) => {
+			options.patchBodies?.push(body);
+			if (options.patchImpl) return options.patchImpl(body);
+			return { syncedAt: '2026-09-01T10:00:00.000Z', files: [] };
+		},
+	});
 	return createFakeApiClient({
 		getOrganizations: async () => [
 			{ id: '0e89d99e-1516-4b48-baa1-f49e660ad1c1', name: 'Acme', slug: 'acme' },
@@ -58,10 +80,13 @@ function makeStubClient(options: StubOptions = {}): ApiClient {
 		listProjects: async () => [
 			{ id: '8274f64d-4ea2-4f96-b596-5727a7b17268', name: 'Demo', slug: 'demo' },
 		],
-		patchFiles: async (_session, _orgId, _projectId, body) => {
-			options.patchBodies?.push(body);
-			if (options.patchImpl) return options.patchImpl(body);
-			return { syncedAt: '2026-09-01T10:00:00.000Z' };
+		listDraftFiles: async (...args) => {
+			options.draftRouteCalls?.push('list');
+			return backed.listDraftFiles!(...args);
+		},
+		patchFiles: async (...args) => {
+			options.draftRouteCalls?.push('patch');
+			return backed.patchFiles!(...args);
 		},
 		renderDraft: async (authorization, orgIdHeader, payload) => {
 			options.draftCalls?.push({ authorization, orgIdHeader, payload });
@@ -252,9 +277,11 @@ describe('poli dev', () => {
 			expect(args[0].required).toBe(false);
 		});
 
-		it('exposes --port, --data and --no-open', () => {
+		it('exposes --port, --data, --no-open and --no-preview', () => {
 			const longs = cmd!.options.map((o) => o.long);
-			expect(longs).toEqual(expect.arrayContaining(['--port', '--data', '--no-open']));
+			expect(longs).toEqual(
+				expect.arrayContaining(['--port', '--data', '--no-open', '--no-preview'])
+			);
 			expect(cmd!.options.find((o) => o.long === '--port')!.short).toBe('-p');
 			expect(cmd!.options.find((o) => o.long === '--data')!.short).toBe('-d');
 		});
@@ -302,7 +329,7 @@ describe('poli dev', () => {
 			}
 		});
 
-		it('pushes the whole working tree once, then renders the first template', async () => {
+		it('sends the files an empty draft lacks as new, then renders the first template', async () => {
 			await setupTemplate(projectDir, 'invoice');
 			const patchBodies: PatchFilesBody[] = [];
 			const draftCalls: RenderCall[] = [];
@@ -311,15 +338,17 @@ describe('poli dev', () => {
 				apiClient: makeStubClient({ patchBodies, draftCalls }),
 			});
 
+			// The draft is empty: every local file goes as new, based on `null`.
 			expect(patchBodies).toHaveLength(1);
-			expect(patchBodies[0].added).toHaveLength(0);
+			expect(patchBodies[0].modified).toHaveLength(0);
 			expect(patchBodies[0].deleted).toHaveLength(0);
-			const paths = patchBodies[0].modified.map((e) => e.path).sort();
+			const paths = patchBodies[0].added.map((e) => e.path).sort();
 			expect(paths).toContain('poli-page.json');
 			expect(paths).toContain('templates/invoice/invoice.html');
 			// The API refuses an entry without `encoding` (400 VALIDATION_ERROR).
-			for (const entry of patchBodies[0].modified) {
+			for (const entry of patchBodies[0].added) {
 				expect(entry.encoding).toBe('utf8');
+				expect(entry.baseSha256).toBeNull();
 			}
 
 			expect(draftCalls).toHaveLength(1);
@@ -640,6 +669,650 @@ describe('poli dev', () => {
 		});
 	});
 
+	describe('start-up sync and draft conflicts', () => {
+		const INVOICE = 'templates/invoice/invoice.html';
+
+		function hex(content: string): string {
+			return createHash('sha256').update(content).digest('hex');
+		}
+
+		/** The draft's listing URLs go to the fake draft, everything else to the network. */
+		function serveDraftDownloads(draft: FakeDraft): void {
+			const realFetch = globalThis.fetch;
+			vi.stubGlobal('fetch', (input: string | URL | Request, init?: RequestInit) =>
+				String(input instanceof Request ? input.url : input).startsWith('https://files.example/')
+					? draft.fetch(input, init)
+					: realFetch(input, init)
+			);
+		}
+
+		/** A linked folder whose draft already holds its files, with `tailwind.css`. */
+		async function mirroredProject(): Promise<FakeDraft> {
+			await setupTemplate(projectDir, 'invoice');
+			await writeFile(join(projectDir, 'tailwind.css'), 'body{}');
+			const draft = createFakeDraft();
+			await mirrorFolder(draft, projectDir);
+			return draft;
+		}
+
+		afterEach(() => {
+			vi.unstubAllGlobals();
+		});
+
+		it('dev reconciles instead of pushing at start-up', async () => {
+			const draft = await mirroredProject();
+			await mkdir(join(projectDir, 'partials'), { recursive: true });
+			await writeFile(join(projectDir, 'partials', 'footer.html'), '<footer/>');
+			const calls: string[] = [];
+			const patchBodies: PatchFilesBody[] = [];
+
+			await start(undefined, {
+				apiClient: makeStubClient({ draft, draftRouteCalls: calls, patchBodies }),
+			});
+
+			// The draft is listed before anything is sent, and only the file it
+			// lacks goes, as new: a folder linked by an older CLI is never pushed whole.
+			expect(calls).toEqual(['list', 'patch']);
+			expect(patchBodies).toHaveLength(1);
+			expect(patchBodies[0].modified).toEqual([]);
+			expect(patchBodies[0].deleted).toEqual([]);
+			expect(patchBodies[0].added.map((e) => [e.path, e.baseSha256])).toEqual([
+				['partials/footer.html', null],
+			]);
+		});
+
+		it('dev sends only files changed since the stored hashes, including changes made while it was stopped', async () => {
+			await setupTemplate(projectDir, 'invoice');
+			const draft = createFakeDraft();
+			const first = await start(undefined, { apiClient: makeStubClient({ draft }) });
+			await first.close();
+
+			// Edited while `poli dev` was not running.
+			await writeFile(join(projectDir, INVOICE), '<h1>offline edit</h1>');
+			const patchBodies: PatchFilesBody[] = [];
+			await start(undefined, { apiClient: makeStubClient({ draft, patchBodies }) });
+
+			expect(patchBodies).toHaveLength(1);
+			expect(patchBodies[0].added).toEqual([]);
+			expect(patchBodies[0].deleted).toEqual([]);
+			expect(patchBodies[0].modified).toEqual([
+				{
+					path: INVOICE,
+					encoding: 'utf8',
+					content: '<h1>offline edit</h1>',
+					baseSha256: hex('<div class="poli-header"></div><div>{{ content }}</div>'),
+				},
+			]);
+			expect(draft.files.get(INVOICE)!.toString()).toBe('<h1>offline edit</h1>');
+		});
+
+		it('dev asks per conflicting file and applies the answers', async () => {
+			const draft = await mirroredProject();
+			serveDraftDownloads(draft);
+			const { factory, getController } = createManualWatcherFactory();
+			const answers: Record<string, 'mine' | 'theirs'> = {
+				[INVOICE]: 'mine',
+				'tailwind.css': 'theirs',
+			};
+			const resolveConflict = vi.fn(async (c: { path: string }) => answers[c.path]!);
+			const session = await start(undefined, {
+				apiClient: makeStubClient({ draft }),
+				watcherFactory: factory,
+				resolveConflict,
+			});
+
+			// Someone changes both files in the cloud while both change here too.
+			draft.files.set(INVOICE, Buffer.from('<h1>theirs</h1>'));
+			draft.files.set('tailwind.css', Buffer.from('body{color:blue}'));
+			await writeFile(join(projectDir, INVOICE), '<h1>mine</h1>');
+			await writeFile(join(projectDir, 'tailwind.css'), 'body{color:red}');
+			getController().emit([INVOICE, 'tailwind.css']);
+
+			await waitFor(
+				() => draft.files.get(INVOICE)?.toString() === '<h1>mine</h1>',
+				'my version of the invoice in the draft'
+			);
+			await waitFor(() => session.getState().status === 'idle', 'the batch to settle');
+			expect(resolveConflict.mock.calls.map(([c]) => c)).toEqual([
+				{
+					path: 'tailwind.css',
+					remoteSha256: hex('body{color:blue}'),
+					localSha256: hex('body{color:red}'),
+				},
+				{
+					path: INVOICE,
+					remoteSha256: hex('<h1>theirs</h1>'),
+					localSha256: hex('<h1>mine</h1>'),
+				},
+			]);
+			expect(await readFile(join(projectDir, 'tailwind.css'), 'utf-8')).toBe(
+				'body{color:blue}'
+			);
+			expect(draft.files.get('tailwind.css')!.toString()).toBe('body{color:blue}');
+			// Keep mine sends the file based on the cloud's version it replaces.
+			const sent = draft.bodies.at(-1)!;
+			expect(sent.modified.map((e) => [e.path, e.baseSha256])).toEqual([
+				[INVOICE, hex('<h1>theirs</h1>')],
+			]);
+			expect(session.getState().paused).toEqual([]);
+			expect(session.getState().error).toBeNull();
+		});
+
+		it('asks again about a file whose answer could not be applied', async () => {
+			const draft = await mirroredProject();
+			serveDraftDownloads(draft);
+			const { factory, getController } = createManualWatcherFactory();
+			let asked = 0;
+			const resolveConflict = vi.fn(async () => {
+				asked += 1;
+				// The cloud moves again between the question and the answer.
+				if (asked === 1) draft.files.set(INVOICE, Buffer.from('<h1>theirs again</h1>'));
+				return 'theirs' as const;
+			});
+			const session = await start(undefined, {
+				apiClient: makeStubClient({ draft }),
+				watcherFactory: factory,
+				resolveConflict,
+			});
+
+			draft.files.set(INVOICE, Buffer.from('<h1>theirs</h1>'));
+			await writeFile(join(projectDir, INVOICE), '<h1>mine</h1>');
+			getController().emit([INVOICE]);
+
+			await waitFor(
+				() => resolveConflict.mock.calls.length === 2,
+				'the second question about the same file'
+			);
+			expect(resolveConflict.mock.calls[1]![0]).toEqual({
+				path: INVOICE,
+				remoteSha256: hex('<h1>theirs again</h1>'),
+				localSha256: hex('<h1>mine</h1>'),
+			});
+			await waitFor(() => session.getState().status === 'idle', 'the batch to settle');
+			expect(await readFile(join(projectDir, INVOICE), 'utf-8')).toBe('<h1>theirs again</h1>');
+		});
+
+		it('dev keeps syncing other files while one is skipped', async () => {
+			const draft = await mirroredProject();
+			const { factory, getController } = createManualWatcherFactory();
+			const events: DevEvent[] = [];
+			const resolveConflict = vi.fn(async () => 'skip' as const);
+			const session = await start(undefined, {
+				apiClient: makeStubClient({ draft }),
+				watcherFactory: factory,
+				resolveConflict,
+				onEvent: (e) => events.push(e),
+			});
+
+			draft.files.set(INVOICE, Buffer.from('<h1>theirs</h1>'));
+			await writeFile(join(projectDir, INVOICE), '<h1>mine</h1>');
+			await writeFile(join(projectDir, 'tailwind.css'), 'body{color:red}');
+			getController().emit([INVOICE, 'tailwind.css']);
+
+			await waitFor(
+				() => draft.files.get('tailwind.css')?.toString() === 'body{color:red}',
+				'the other file in the draft'
+			);
+			await waitFor(() => events.some((e) => e.type === 'paused'), 'the skipped file reported');
+			expect(events.find((e) => e.type === 'paused')).toMatchObject({ paths: [INVOICE] });
+			expect(session.getState().paused).toEqual([INVOICE]);
+			expect(draft.files.get(INVOICE)!.toString()).toBe('<h1>theirs</h1>');
+			expect(resolveConflict).toHaveBeenCalledTimes(1);
+
+			// The skipped file is not asked about again; the others keep syncing.
+			await writeFile(join(projectDir, 'tailwind.css'), 'body{color:green}');
+			getController().emit(['tailwind.css']);
+			await waitFor(
+				() => draft.files.get('tailwind.css')?.toString() === 'body{color:green}',
+				'the next save in the draft'
+			);
+			await waitFor(() => session.getState().status === 'idle', 'the batch to settle');
+			expect(resolveConflict).toHaveBeenCalledTimes(1);
+			expect(session.getState().paused).toEqual([INVOICE]);
+			expect(draft.files.get(INVOICE)!.toString()).toBe('<h1>theirs</h1>');
+		});
+
+		it('dev without a TTY prints the sync flags and exits 7', async () => {
+			const draft = await mirroredProject();
+			// Changed in the cloud since this folder was last linked.
+			draft.files.set(INVOICE, Buffer.from('<h1>theirs</h1>'));
+			const draftCalls: RenderCall[] = [];
+			const onEvent = vi.fn();
+
+			const err = await start(undefined, {
+				apiClient: makeStubClient({ draft, draftCalls }),
+				onEvent,
+			}).catch((e: unknown) => e as { exitCode?: number; message: string });
+
+			expect(err.exitCode).toBe(7);
+			expect(err.message).toContain(INVOICE);
+			expect(err.message).toContain(`poli sync --keep-mine -- ${INVOICE}`);
+			expect(err.message).toContain(`poli sync --take-theirs -- ${INVOICE}`);
+			expect(draftCalls).toEqual([]);
+			expect(onEvent).toHaveBeenCalledWith({ type: 'stopped' });
+			expect(draft.files.get(INVOICE)!.toString()).toBe('<h1>theirs</h1>');
+		});
+
+		it('stops a running session on a conflict without a TTY (exit 7)', async () => {
+			const draft = await mirroredProject();
+			const { factory, getController } = createManualWatcherFactory();
+			const controller = new AbortController();
+			const run = executeDev(undefined, {
+				cwd: projectDir,
+				homeDir: fakeHome,
+				port: 0,
+				open: false,
+				apiClient: makeStubClient({ draft }),
+				watcherFactory: factory,
+				signal: controller.signal,
+			}).catch((e: unknown) => e as { exitCode?: number; message: string });
+			try {
+				await waitFor(() => getController() !== null, 'the watcher');
+				draft.files.set('tailwind.css', Buffer.from('body{color:blue}'));
+				await writeFile(join(projectDir, 'tailwind.css'), 'body{color:red}');
+				getController().emit(['tailwind.css']);
+
+				const err = await run;
+				expect(err).toMatchObject({ exitCode: 7 });
+				expect(err!.message).toContain('poli sync --keep-mine -- tailwind.css');
+				expect(getController().closed).toBe(true);
+			} finally {
+				controller.abort();
+			}
+		});
+
+		/** An error as @inquirer/core names it: Ctrl-C (`ExitPromptError`) or a cancelled prompt. */
+		function promptError(name: 'ExitPromptError' | 'AbortPromptError'): Error {
+			const err = new Error('User force closed the prompt');
+			err.name = name;
+			return err;
+		}
+
+		it('Ctrl-C at a conflict prompt stops the session like Ctrl-C elsewhere', async () => {
+			const draft = await mirroredProject();
+			const { factory, getController } = createManualWatcherFactory();
+			const events: DevEvent[] = [];
+			const resolveConflict = vi.fn(async () => {
+				throw promptError('ExitPromptError');
+			});
+			const controller = new AbortController();
+			const run = executeDev(undefined, {
+				cwd: projectDir,
+				homeDir: fakeHome,
+				port: 0,
+				open: false,
+				apiClient: makeStubClient({ draft }),
+				watcherFactory: factory,
+				signal: controller.signal,
+				resolveConflict,
+				onEvent: (e) => events.push(e),
+			});
+			try {
+				await waitFor(() => getController() !== null, 'the watcher');
+				draft.files.set('tailwind.css', Buffer.from('body{color:blue}'));
+				await writeFile(join(projectDir, 'tailwind.css'), 'body{color:red}');
+				getController().emit(['tailwind.css']);
+
+				// No exit code of its own: the normal Ctrl-C exit.
+				await expect(run).resolves.toBeUndefined();
+				expect(getController().closed).toBe(true);
+				expect(resolveConflict).toHaveBeenCalledTimes(1);
+				expect(events.some((e) => e.type === 'error')).toBe(false);
+				expect(events.at(-1)).toEqual({ type: 'stopped' });
+			} finally {
+				controller.abort();
+			}
+		});
+
+		it('Ctrl-C at a conflict prompt during start-up stops before watching or rendering', async () => {
+			const draft = await mirroredProject();
+			draft.files.set(INVOICE, Buffer.from('<h1>theirs</h1>'));
+			const watcherFactory = vi.fn();
+			const draftCalls: RenderCall[] = [];
+			const events: DevEvent[] = [];
+
+			await expect(
+				executeDev(undefined, {
+					cwd: projectDir,
+					homeDir: fakeHome,
+					port: 0,
+					open: false,
+					apiClient: makeStubClient({ draft, draftCalls }),
+					watcherFactory,
+					signal: new AbortController().signal,
+					resolveConflict: async () => {
+						throw promptError('ExitPromptError');
+					},
+					onEvent: (e) => events.push(e),
+				})
+			).resolves.toBeUndefined();
+
+			expect(watcherFactory).not.toHaveBeenCalled();
+			expect(draftCalls).toEqual([]);
+			expect(events.some((e) => e.type === 'error')).toBe(false);
+			expect(events.at(-1)).toEqual({ type: 'stopped' });
+		});
+
+		it('closing during a pending prompt settles close() and applies no answer', async () => {
+			const draft = await mirroredProject();
+			const { factory, getController } = createManualWatcherFactory();
+			let promptSignal: AbortSignal | undefined;
+			let answer!: (choice: 'mine') => void;
+			let resolveConflictAsked!: () => void;
+			const asked = new Promise<void>((askedResolve) => (resolveConflictAsked = askedResolve));
+			const session = await start(undefined, {
+				apiClient: makeStubClient({ draft }),
+				watcherFactory: factory,
+				// A prompt that ignores its signal and answers late.
+				resolveConflict: (_c, { signal }) => {
+					promptSignal = signal;
+					resolveConflictAsked();
+					return new Promise((resolveAnswer) => (answer = resolveAnswer));
+				},
+			});
+
+			draft.files.set(INVOICE, Buffer.from('<h1>theirs</h1>'));
+			await writeFile(join(projectDir, INVOICE), '<h1>mine</h1>');
+			getController().emit([INVOICE]);
+			await asked;
+			const bodies = draft.bodies.length;
+
+			const closing = session.close();
+			expect(promptSignal?.aborted).toBe(true);
+			answer('mine');
+			await closing;
+
+			// "Keep mine" given after the close was not applied: nothing sent.
+			expect(draft.bodies.length).toBe(bodies);
+			expect(draft.files.get(INVOICE)!.toString()).toBe('<h1>theirs</h1>');
+			expect(getController().closed).toBe(true);
+		});
+
+		it('aborting the session cancels a pending prompt', async () => {
+			const draft = await mirroredProject();
+			const { factory, getController } = createManualWatcherFactory();
+			const controller = new AbortController();
+			let asked = false;
+			const run = executeDev(undefined, {
+				cwd: projectDir,
+				homeDir: fakeHome,
+				port: 0,
+				open: false,
+				apiClient: makeStubClient({ draft }),
+				watcherFactory: factory,
+				signal: controller.signal,
+				// As `select` does: rejects with AbortPromptError once its signal aborts.
+				resolveConflict: (_c, { signal }) =>
+					new Promise((_resolve, reject) => {
+						asked = true;
+						signal.addEventListener('abort', () => reject(promptError('AbortPromptError')));
+					}),
+			});
+			await waitFor(() => getController() !== null, 'the watcher');
+			draft.files.set(INVOICE, Buffer.from('<h1>theirs</h1>'));
+			await writeFile(join(projectDir, INVOICE), '<h1>mine</h1>');
+			getController().emit([INVOICE]);
+			await waitFor(() => asked, 'the prompt');
+
+			controller.abort();
+			await expect(run).resolves.toBeUndefined();
+			expect(draft.files.get(INVOICE)!.toString()).toBe('<h1>theirs</h1>');
+		});
+
+		it('quotes a path the shell would split in the sync flags', async () => {
+			await setupTemplate(projectDir, 'invoice');
+			await mkdir(join(projectDir, 'partials'), { recursive: true });
+			await writeFile(join(projectDir, 'partials', "it's mine.html"), 'mine');
+			const draft = createFakeDraft();
+			await mirrorFolder(draft, projectDir);
+			draft.files.set("partials/it's mine.html", Buffer.from('theirs'));
+
+			const err = await start(undefined, {
+				apiClient: makeStubClient({ draft }),
+			}).catch((e: unknown) => e as Error);
+
+			expect(err.message).toContain(`poli sync --keep-mine -- 'partials/it'\\''s mine.html'`);
+		});
+	});
+
+	describe('--no-preview', () => {
+		it('--no-preview syncs on save without a server or a render', async () => {
+			await setupTemplate(projectDir, 'invoice');
+			const { factory, getController } = createManualWatcherFactory();
+			const draftCalls: RenderCall[] = [];
+			const patchBodies: PatchFilesBody[] = [];
+			const openFn = vi.fn(async () => undefined);
+			let watcherOptions: FileWatcherOptions | undefined;
+			const events: DevEvent[] = [];
+
+			const session = await start(undefined, {
+				apiClient: makeStubClient({ draftCalls, patchBodies }),
+				preview: false,
+				open: true,
+				openFn,
+				onEvent: (e) => events.push(e),
+				watcherFactory: (opts) => {
+					watcherOptions = opts;
+					return factory(opts);
+				},
+			});
+
+			expect(session.url).toBeNull();
+			expect(session.port).toBeNull();
+			expect(openFn).not.toHaveBeenCalled();
+			// Same loop as with the preview: same debounce, same start-up sync.
+			expect(watcherOptions?.debounceMs).toBe(300);
+			expect(patchBodies).toHaveLength(1);
+
+			await writeFile(join(projectDir, 'templates', 'invoice', 'invoice.html'), '<h1>v2</h1>');
+			getController().emit(['templates/invoice/invoice.html']);
+			await waitFor(() => patchBodies.length === 2, 'the save in the draft');
+			await waitFor(() => events.some((e) => e.type === 'synced'), 'a synced event');
+
+			expect(patchBodies[1].modified.map((e) => e.path)).toEqual([
+				'templates/invoice/invoice.html',
+			]);
+			expect(draftCalls).toEqual([]);
+			expect(events.map((e) => e.type)).not.toContain('rendering');
+		});
+
+		it('stops on abort and closes the watcher', async () => {
+			await setupTemplate(projectDir, 'invoice');
+			const { factory, getController } = createManualWatcherFactory();
+			const controller = new AbortController();
+			const run = executeDev(undefined, {
+				cwd: projectDir,
+				homeDir: fakeHome,
+				preview: false,
+				apiClient: makeStubClient(),
+				watcherFactory: factory,
+				signal: controller.signal,
+			});
+			await waitFor(() => getController() !== null, 'the watcher');
+
+			controller.abort();
+			await expect(run).resolves.toBeUndefined();
+			expect(getController().closed).toBe(true);
+		});
+
+		it('reports a failed sync and keeps syncing', async () => {
+			await setupTemplate(projectDir, 'invoice');
+			const { factory, getController } = createManualWatcherFactory();
+			const events: DevEvent[] = [];
+			let calls = 0;
+			const draft = createFakeDraft();
+			const session = await start(undefined, {
+				apiClient: makeStubClient({
+					draft,
+					patchImpl: async () => {
+						calls += 1;
+						if (calls === 2) throw new UnsupportedFileTypeError('unsupported file type');
+						return { syncedAt: '2026-09-01T10:00:00.000Z' };
+					},
+				}),
+				preview: false,
+				watcherFactory: factory,
+				onEvent: (e) => events.push(e),
+			});
+
+			await writeFile(join(projectDir, 'templates', 'invoice', 'invoice.html'), 'x');
+			getController().emit(['templates/invoice/invoice.html']);
+			await waitFor(
+				() => events.some((e) => e.type === 'error' && e.message === 'unsupported file type'),
+				'the sync error'
+			);
+			expect(session.getState().error).toMatchObject({ stage: 'sync' });
+
+			await writeFile(join(projectDir, 'templates', 'invoice', 'invoice.html'), 'y');
+			getController().emit(['templates/invoice/invoice.html']);
+			await waitFor(
+				() => draft.files.get('templates/invoice/invoice.html')?.toString() === 'y',
+				'the next save in the draft'
+			);
+			expect(calls).toBe(3);
+		});
+
+		it('sends assets as base64 and keeps their exact bytes', async () => {
+			await setupTemplate(projectDir, 'invoice');
+			await mkdir(join(projectDir, 'assets', 'images'), { recursive: true });
+			await mkdir(join(projectDir, 'assets', 'fonts'), { recursive: true });
+			// 0x80 and 0x81 are invalid UTF-8: read as text, both would become U+FFFD.
+			const before = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x80, 0x00, 0xab]);
+			const after = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x81, 0x00, 0xcd]);
+			const font = Buffer.from([0x77, 0x4f, 0x46, 0x32, 0x00, 0x01, 0xff, 0x80]);
+			await writeFile(join(projectDir, 'assets', 'images', 'logo.png'), before);
+			const draft = createFakeDraft();
+			const { factory, getController } = createManualWatcherFactory();
+			await start(undefined, {
+				apiClient: makeStubClient({ draft }),
+				preview: false,
+				watcherFactory: factory,
+			});
+
+			await writeFile(join(projectDir, 'assets', 'images', 'logo.png'), after);
+			// Added after the start: sent as new.
+			await writeFile(join(projectDir, 'assets', 'fonts', 'inter.woff2'), font);
+			getController().emit(['assets/images/logo.png', 'assets/fonts/inter.woff2']);
+			await waitFor(() => draft.bodies.length === 2, 'the second sync');
+
+			const body = draft.bodies[1]!;
+			expect(body.modified.map((e) => [e.path, e.encoding])).toEqual([
+				['assets/images/logo.png', 'base64'],
+			]);
+			expect(body.added.map((e) => [e.path, e.encoding])).toEqual([
+				['assets/fonts/inter.woff2', 'base64'],
+			]);
+			expect(draft.files.get('assets/images/logo.png')!.equals(after)).toBe(true);
+			expect(draft.files.get('assets/fonts/inter.woff2')!.equals(font)).toBe(true);
+		});
+
+		describe('a folder whose link is not confirmed', () => {
+			beforeEach(async () => {
+				await rm(join(fakeHome, '.polipage', 'links.json'));
+				await setupTemplate(projectDir, 'invoice');
+			});
+
+			it('asks once: a confirmed link is recorded and the next run does not ask', async () => {
+				const confirmLink = vi.fn(async () => true);
+				for (let run = 0; run < 2; run++) {
+					const session = await start(undefined, {
+						apiClient: makeStubClient(),
+						preview: false,
+						confirmLink,
+					});
+					await session.close();
+				}
+
+				expect(confirmLink).toHaveBeenCalledTimes(1);
+				expect(confirmLink).toHaveBeenCalledWith({
+					org: { id: '0e89d99e-1516-4b48-baa1-f49e660ad1c1', name: 'Acme', slug: 'acme' },
+					project: { id: '8274f64d-4ea2-4f96-b596-5727a7b17268', name: 'Demo', slug: 'demo' },
+				});
+				expect(
+					await isLinkConfirmed(projectDir, '8274f64d-4ea2-4f96-b596-5727a7b17268', fakeHome)
+				).toBe(true);
+			});
+
+			it('does not sync and records nothing when the user declines', async () => {
+				const patchBodies: PatchFilesBody[] = [];
+				const calls: string[] = [];
+
+				await expect(
+					start(undefined, {
+						apiClient: makeStubClient({ patchBodies, draftRouteCalls: calls }),
+						preview: false,
+						confirmLink: async () => false,
+					})
+				).rejects.toThrow(/cancelled/i);
+
+				expect(calls).toEqual([]);
+				await expect(stat(join(fakeHome, '.polipage', 'links.json'))).rejects.toThrow(
+					/ENOENT/
+				);
+			});
+
+			it('refuses without a prompt (exit 2), before any sync', async () => {
+				const calls: string[] = [];
+				const err = await start(undefined, {
+					apiClient: makeStubClient({ draftRouteCalls: calls }),
+					preview: false,
+				}).catch((e: unknown) => e as { exitCode?: number; message: string });
+
+				expect(err.exitCode).toBe(2);
+				expect(err.message).toMatch(/"Demo" \(demo\) of organization "Acme" \(acme\)/);
+				expect(calls).toEqual([]);
+			});
+		});
+
+		describe('on the command line', () => {
+			let errors: string[];
+			let savedExitCode: typeof process.exitCode;
+
+			beforeEach(() => {
+				stubHome(fakeHome);
+				vi.spyOn(process, 'cwd').mockReturnValue(projectDir);
+				vi.stubGlobal(
+					'fetch',
+					vi.fn(async () => {
+						throw new Error('no request expected');
+					})
+				);
+				errors = [];
+				vi.spyOn(console, 'error').mockImplementation((msg: unknown) => {
+					errors.push(String(msg));
+				});
+				vi.spyOn(console, 'log').mockImplementation(() => {});
+				savedExitCode = process.exitCode;
+				process.exitCode = undefined;
+			});
+
+			afterEach(() => {
+				process.exitCode = savedExitCode;
+				vi.unstubAllEnvs();
+				vi.unstubAllGlobals();
+				vi.restoreAllMocks();
+			});
+
+			it.each([
+				[['--port', '4000'], '--port'],
+				[['--data', 'custom.json'], '--data'],
+				[['--no-open'], '--no-open'],
+				[['invoice'], 'a template'],
+			])(
+				'--no-preview refuses --port, --data, --no-open and a template (exit 2): %s',
+				async (args, named) => {
+					await createProgram().parseAsync(['dev', '--no-preview', ...args], {
+						from: 'user',
+					});
+
+					expect(process.exitCode).toBe(2);
+					expect(errors.join('\n')).toContain(named);
+					expect(errors.join('\n')).toContain('--no-preview');
+				}
+			);
+		});
+	});
+
 	describe('sync → render → broadcast', () => {
 		it('syncs the delta, re-renders and pushes new state over SSE', async () => {
 			await setupTemplate(projectDir, 'invoice');
@@ -666,13 +1339,17 @@ describe('poli dev', () => {
 				'a new render version'
 			);
 
-			// One start-up push + one delta push.
+			// One start-up push + one delta push, based on what the first one sent.
 			expect(patchBodies).toHaveLength(2);
+			const sent = patchBodies[0].added.find(
+				(e) => e.path === 'templates/invoice/invoice.html'
+			)!;
 			expect(patchBodies[1].modified).toEqual([
 				{
 					path: 'templates/invoice/invoice.html',
 					encoding: 'utf8',
 					content: '<h1>v2</h1>',
+					baseSha256: createHash('sha256').update(sent.content).digest('hex'),
 				},
 			]);
 			expect(draftCalls).toHaveLength(2);

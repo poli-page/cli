@@ -12,8 +12,10 @@ import {
 	UnconfirmedLinkError,
 	type LinkTarget,
 } from '../cloud-link.js';
+import { forgetBases } from '../draft-bases.js';
 import { errorToExitCode, ExitCode, UsageError } from '../exit-codes.js';
 import { oneLine } from '../output.js';
+import { toKebabCase } from '../slug.js';
 
 export interface LinkOptions {
 	cwd?: string;
@@ -22,16 +24,18 @@ export interface LinkOptions {
 	homeDir?: string;
 	/** Link to a project of the same slug without asking (`--existing`). */
 	existing?: boolean;
+	/**
+	 * Link to the existing project of this slug (`--project`), for a project
+	 * whose slug is not the one its name gives. Never creates one.
+	 */
+	project?: string;
 	/** Asks before linking to a project of the same slug; absent when nobody can answer. */
 	confirmExisting?: (target: LinkTarget) => Promise<boolean>;
 }
 
-function toKebabCase(name: string): string {
-	return name
-		.trim()
-		.toLowerCase()
-		.replace(/[^a-z0-9]+/g, '-')
-		.replace(/^-+|-+$/g, '');
+/** Linking a project the user can see but not change. */
+export class LinkNotAllowedError extends Error {
+	readonly exitCode = ExitCode.NOT_AUTHORIZED;
 }
 
 export interface Organization {
@@ -83,14 +87,26 @@ export async function executeLink(options: LinkOptions): Promise<void> {
 	const orgs = await client.getOrganizations(session);
 	const org = findOrganization(orgs, options.orgSlug);
 
-	const projectSlug = toKebabCase(manifest.project.name);
+	// The project `--project` names, or the slug the API gives a project of this name.
+	const projectSlug = options.project ?? toKebabCase(manifest.project.name);
 	const existingProjects = await client.listProjects(session, org.id);
 	const existing = existingProjects.find((p) => p.slug === projectSlug);
+	if (options.project !== undefined && !existing) {
+		throw new UsageError(
+			`Project "${oneLine(org.slug)}/${oneLine(options.project)}" not found or not visible to you.`
+		);
+	}
+	if (existing?.role === 'viewer') {
+		throw new LinkNotAllowedError(
+			`You can only view "${oneLine(org.slug)}/${oneLine(existing.slug)}": linking needs edit access to the project.`
+		);
+	}
 
 	let projectId: string;
 	if (existing) {
-		// Another project of that slug is someone's draft: every later sync overwrites it.
-		if (!options.existing) {
+		// Another project of that slug is someone's draft: the user says it is
+		// this folder's (`--existing`, `--project`, or asked) before it is linked.
+		if (!options.existing && options.project === undefined) {
 			const target = { org, project: existing };
 			if (!options.confirmExisting) {
 				throw new UnconfirmedLinkError(
@@ -118,8 +134,13 @@ export async function executeLink(options: LinkOptions): Promise<void> {
 		projectId,
 	};
 
+	// Bases an earlier link of this folder left are not this link's: without
+	// them, the next `poli dev` or `poli sync` reconciles with the draft, so
+	// linking never sends the folder over it. Forgotten before the link is
+	// written, so no failure past this point can leave them behind.
+	await forgetBases(cwd, undefined, options.homeDir);
 	await writeManifest(cwd, manifest);
-	// The user chose this link: `poli dev` / `poli watch` sync it without asking.
+	// The user chose this link: `poli dev` syncs it without asking.
 	await recordLink(cwd, projectId, options.homeDir);
 }
 
@@ -141,6 +162,7 @@ export async function executeUnlink(options: UnlinkOptions = {}): Promise<void> 
 
 	// Forget first: once the cloud block is gone, `poli unlink` cannot be retried.
 	await forgetLink(cwd, options.homeDir);
+	await forgetBases(cwd, undefined, options.homeDir);
 	await writeManifest(cwd, manifest);
 }
 
@@ -153,7 +175,11 @@ export function registerLinkCommands(program: Command) {
 			'--existing',
 			'Link to the project of the same name if the organization already has one, without asking'
 		)
-		.action(async (opts: { org?: string; existing?: boolean }) => {
+		.option(
+			'--project <slug>',
+			'Link to the existing project of this slug (when its slug is not the one its name gives)'
+		)
+		.action(async (opts: { org?: string; existing?: boolean; project?: string }) => {
 			const { default: chalk } = await import('chalk');
 			const { default: ora } = await import('ora');
 
@@ -201,6 +227,7 @@ export function registerLinkCommands(program: Command) {
 					orgSlug,
 					apiClient: client,
 					existing: opts.existing,
+					project: opts.project,
 					confirmExisting: interactive
 						? (target) => {
 								spinner?.stop();

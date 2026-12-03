@@ -89,7 +89,7 @@ describe('CI integration with POLI_PAGE_API_KEY', () => {
 			templates: [],
 		} as PoliPageManifest);
 
-		// resolveCloudContext (used by watch and dev) uses the session path: it
+		// resolveCloudContext (used by dev) uses the session path: it
 		// requires credentials and session tokens. The API-key CI path applies
 		// only to commands that go through resolveAuth (render, documents).
 		// We verify here that resolveAuth itself works with a key end-to-end

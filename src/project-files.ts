@@ -2,7 +2,7 @@ import type { ProjectFileEntry } from './api-client.js';
 import { MANIFEST_FILENAME } from './constants.js';
 
 /**
- * The project file set, shared by the draft sync (`poli watch`, `poli dev`)
+ * The project file set, shared by the draft sync (`poli dev`)
  * and `poli publish`. It mirrors the API's classifier: a path outside it is
  * refused with `400 UNSUPPORTED_FILE_TYPE`, which fails the whole request, so
  * the CLI leaves such files out instead of sending them.
@@ -61,6 +61,27 @@ export function isAcceptedProjectPath(path: string): boolean {
 		return folder === 'fonts' && FONT_EXTENSIONS.has(extension);
 	}
 	return false;
+}
+
+// Names Windows reserves for devices, whatever the extension after them.
+const RESERVED_NAME_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+
+/**
+ * A path every OS can write as given: no leading `/`, no backslash, no `:`, no
+ * empty, `.` or `..` segment, no segment ending in `.` or a space (Windows
+ * drops those), no Windows device name (`con`, `nul`, `com1`...) before the
+ * first dot of a segment. Server-supplied paths must pass it before a write.
+ */
+export function isPortableProjectPath(path: string): boolean {
+	if (path === '' || path.startsWith('/') || path.includes('\\') || path.includes(':')) {
+		return false;
+	}
+	return path.split('/').every((segment) => {
+		if (segment === '' || segment === '.' || segment === '..') return false;
+		if (segment.endsWith('.') || segment.endsWith(' ')) return false;
+		const dot = segment.indexOf('.');
+		return !RESERVED_NAME_RE.test(dot === -1 ? segment : segment.slice(0, dot));
+	});
 }
 
 /**

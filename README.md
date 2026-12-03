@@ -85,7 +85,8 @@ poli dev
 ```
 
 `poli dev` is the code-first alternative to the desktop editor. If you only want
-the sync half, without a browser, use `poli watch`.
+the sync half, without a browser, use `poli dev --no-preview`. To start from a
+project that already exists in the cloud, `poli clone <org>/<project>`.
 
 ---
 
@@ -126,11 +127,11 @@ Standard keys and service keys share the `pp_<environment>_…` format; the CLI 
 - a **standard key** renders only. `poli publish` refuses it before any upload (exit `5`).
 - a **service key** (recommended for CI) also publishes, into its own environment only: `--env` is still required and must name the environment in the key (exit `2` otherwise). Its role decides on a protected environment: an `admin` service key can publish to one, a `developer` one gets `ENVIRONMENT_PROTECTED` (exit `5`). Nothing prompts.
 
-The other workspace commands (`link`, `watch`, `dev`) need `poli login`.
+The other workspace commands (`link`, `clone`, `sync`, `dev`) need `poli login`.
 
 ### Precedence
 
-When **both** `~/.polipage/credentials` (a session) and `POLI_PAGE_API_KEY` are set, **the key wins** for every command that accepts either credential (`whoami`, `publish`, `render`, `documents`): a set key is an explicit choice, so exporting a `pp_sandbox_…` key makes those commands act as that key, not as your full session. The session-only commands (`link`, `watch`, `dev`, `env`) keep using your session. While the key wins, what it cannot do is refused even though a session is stored: `poli render <name>` (the draft), `poli render <name>@<environment>` for another environment than the key's, `poli publish` with a standard key, with an `--env` other than the key's or with a key of another organization than the linked one, and any of those commands with a malformed key fail, and their error says to unset `POLI_PAGE_API_KEY` to use the session. In a terminal, `poli whoami` says when the key is used instead of a stored session (its JSON is the `GET /v1/me` response, unchanged), and `poli publish` prints which credential it used (`Auth:` in its summary, `credential` in its JSON). `poli login` does not refuse if the env var is set — it shows an info-message and proceeds, but the key keeps winning until you unset it.
+When **both** `~/.polipage/credentials` (a session) and `POLI_PAGE_API_KEY` are set, **the key wins** for every command that accepts either credential (`whoami`, `publish`, `render`, `documents`): a set key is an explicit choice, so exporting a `pp_sandbox_…` key makes those commands act as that key, not as your full session. The session-only commands (`link`, `clone`, `sync`, `dev`, `env`) keep using your session. While the key wins, what it cannot do is refused even though a session is stored: `poli render <name>` (the draft), `poli render <name>@<environment>` for another environment than the key's, `poli publish` with a standard key, with an `--env` other than the key's or with a key of another organization than the linked one, and any of those commands with a malformed key fail, and their error says to unset `POLI_PAGE_API_KEY` to use the session. In a terminal, `poli whoami` says when the key is used instead of a stored session (its JSON is the `GET /v1/me` response, unchanged), and `poli publish` prints which credential it used (`Auth:` in its summary, `credential` in its JSON). `poli login` does not refuse if the env var is set: it shows an info-message and proceeds, but the key keeps winning until you unset it.
 
 ---
 
@@ -170,13 +171,13 @@ poli init --starter getting-started my-start   # writes ./my-start
 
 Writes the whole `getting-started/` project of [`poli-page/templates`](https://github.com/poli-page/templates) (templates, mocks, `poli-page.json`, `tailwind.css`, fonts and images) into `dir` (default: `./getting-started`). The files come from the public templates repo — the same source your org's `getting-started` project was created from — nothing is downloaded from the cloud.
 
-When you are logged in, the folder is linked to the **existing** `getting-started` project of your organization (it never creates a cloud project). If you belong to several organizations, pass `--org <slug>` (or pick one at the prompt). Logged out, or when the organization has no `getting-started` project, the starter is written unlinked and the command tells you how to link it (`poli login`, then `poli link`).
+When you are logged in, the folder is linked to the **existing** `getting-started` project of your organization (it never creates a cloud project). Linking forgets the folder's [draft bases](#draft-bases), so the first `poli dev` or `poli sync` compares the starter with that project's draft and reports each file that differs as a [conflict](#conflicts) instead of sending the starter over it. If you belong to several organizations, pass `--org <slug>` (or pick one at the prompt). Logged out, or when the organization has no `getting-started` project, the starter is written unlinked and the command tells you how to link it (`poli login`, then `poli link`).
 
 A non-empty target directory is refused unless you pass `--force`. Then:
 
 ```bash
 cd getting-started
-poli watch                   # live sync of your edits to the cloud draft
+poli dev --no-preview        # sync each save to the cloud draft
 poli publish --env sandbox   # publish the project to the sandbox environment
 ```
 
@@ -185,6 +186,25 @@ and re-run the dashboard snippet to see your change.
 Piped, or with `--json`, it prints `{ starter, projectDir, link }` as JSON instead (`link` is `{ status: "linked", orgSlug }` or `{ status: "unlinked", reason }`) and never prompts. `<name>` is one top-level folder of the source (no `/`). Every file path in that folder must be made of letters, digits, `.`, `_` and `-` segments (dotfiles allowed, no `.` or `..` segment); the first one that is not refuses the starter before any file is fetched.
 
 Flags: `--starter <name>`, `--org <slug>`, `--force`, `--json`, plus `--source` and `--no-cache` as above.
+
+#### `poli clone <org>/<project> [dir]`
+
+Write the cloud draft of an existing project into a new folder, linked to it and ready for `poli dev`. `<org>` and `<project>` are slugs, as in the editor's URL; `dir` defaults to the project slug.
+
+```bash
+poli clone acme/invoices              # writes ./invoices
+poli clone acme/invoices my-invoices  # writes ./my-invoices
+```
+
+- The target must not exist, or be an empty directory (dot files such as `.git` are allowed). A symbolic link is refused.
+- It needs `poli login` and edit access to the project: a project you can only view exits `5`; one that does not exist or that you cannot see exits `2`.
+- Every path of the draft is checked before anything is written: a path outside the project file set, or one some systems cannot hold (`:`, a reserved name such as `con`, a name ending in `.` or a space), refuses the clone. A draft over 1000 files or 20 MiB is refused too.
+- Every file is downloaded and checked against the size and SHA-256 the draft lists before the first write. Any failure removes what the clone wrote (the folder, when it created it), so you can run it again.
+- A listing it refuses (an unsafe path, over the caps) or a download that fails or does not match exits `3`.
+- The written `poli-page.json` gets the `cloud:` block, the folder is recorded as a [confirmed link](#confirmed-links), and every file gets its [draft base](#draft-bases): `poli dev` syncs it without asking and without overwriting anyone's change.
+- Piped, or with `--json`, it prints `{ dir, orgSlug, projectSlug, files }`.
+
+Stopping a clone while it writes the files (Ctrl-C) can leave a partial folder: delete it before you run `poli clone` again.
 
 #### `poli new <name>`
 
@@ -246,7 +266,7 @@ Flag: `--json` to dump the raw `/v1/me` payload (or, in `session-no-org` mode, `
 
 #### `poli link`
 
-Pick an organization, create the cloud project, and write the `cloud:` section into `poli-page.json` with the four fields the API needs (`orgSlug`, `orgId`, `projectSlug`, `projectId`). No API key is stored in the manifest — the file is safe to commit. It also records the folder as a [confirmed link](#confirmed-links) on this machine, so `poli watch` and `poli dev` sync it without asking.
+Pick an organization, create the cloud project, and write the `cloud:` section into `poli-page.json` with the four fields the API needs (`orgSlug`, `orgId`, `projectSlug`, `projectId`). No API key is stored in the manifest: the file is safe to commit. It also records the folder as a [confirmed link](#confirmed-links) on this machine, so `poli dev` and `poli sync` sync it without asking, and forgets the folder's [draft bases](#draft-bases): linking never sends the folder over a draft.
 
 The organization is the one `--org <slug>` names; an unknown or empty slug fails with exit `2`, listing your organizations. Without `--org`, an account with a single organization uses it, and one with several asks in a terminal; when it cannot ask (stdin or stdout not a TTY, e.g. in CI or a script), it exits `2`, listing the slugs, and tells you to pass `--org <slug>`.
 
@@ -254,37 +274,69 @@ The organization is the one `--org <slug>` names; an unknown or empty slug fails
 poli link --org acme
 ```
 
-When the organization already has a project whose slug is the kebab-cased `project.name` (say, a teammate's), `poli link` links to it instead of creating one, and every later sync overwrites that project's draft. So it first names the project and organization and asks; a no leaves the folder unlinked (exit `1`). When it cannot ask (stdin or stdout not a TTY, e.g. its output piped), it refuses with exit `2` and writes nothing, unless you pass `--existing`, which links to that project without asking. In a script, pass both: `poli link --org <slug> --existing`. `poli init --starter` is not affected: it links only to the organization's existing starter project.
+When the organization already has a project whose slug is the one `project.name` gives (say, a teammate's), `poli link` links to it instead of creating one. Its draft is someone's work, so it first names the project and organization and asks; a no leaves the folder unlinked (exit `1`). When it cannot ask (stdin or stdout not a TTY, e.g. its output piped), it refuses with exit `2` and writes nothing, unless you pass `--existing`, which links to that project without asking. In a script, pass both: `poli link --org <slug> --existing`. `poli init --starter` is not affected: it links only to the organization's existing starter project. Linking to an existing project sends nothing: the first `poli dev` or `poli sync` compares the folder with its draft, sends only the files the draft does not have, and reports each file that differs as a [conflict](#conflicts).
+
+The slug `project.name` gives is the API's: accents dropped, lowercase letters and digits, every run of anything else one `-` (`Société Générale` gives `societe-generale`). For a project whose slug is not that one, name it: `poli link --org <slug> --project <project-slug>` links to that existing project without asking and never creates one. A slug that is none of the organization's projects you can see exits `2`; a project you can only view exits `5`.
 
 The new cloud project is created from the files [`poli publish`](#poli-publish) would send (regular files only, never a symlink), restricted to the templates and mocks the manifest names, `tailwind.css`, the image files under `assets/images/` and `assets/icons/` and the font files under `assets/fonts/`; partials and other files reach the project on the first sync or publish. A template or mock file the manifest names that is not in that set (missing, symlinked, outside `templates/<name>/`, or under a `node_modules`, `.git`, `output`, `dist` or `.poli` folder, e.g. a template named `output`) fails the link before the project is created.
 
 #### Confirmed links
 
-A `cloud:` block can come with a cloned repository, and every sync overwrites the cloud draft of the project it names. So `poli watch` and `poli dev` sync only a folder whose link you confirmed on this machine. The confirmed links are kept per user in `~/.polipage/links.json` (mode `0600`), keyed by the folder's real path and the project id; `poli link` and `poli init --starter` (when it links) write them, `poli unlink` removes the folder's. The first time you run `poli watch` or `poli dev` in a folder that is not there, or whose `projectId` changed, the command names the organization and project and asks once; a yes is recorded, a no stops the command before any sync. Without a terminal to ask in (stdin or stdout not a TTY), it refuses with exit `2`.
+A `cloud:` block can come with a cloned repository, and every sync writes to the cloud draft of the project it names. So `poli dev` and `poli sync` sync only a folder whose link you confirmed on this machine. The confirmed links are kept per user in `~/.polipage/links.json` (mode `0600`), keyed by the folder's real path and the project id; `poli link` and `poli init --starter` (when it links) write them, `poli unlink` removes the folder's. The first time you run `poli dev` or `poli sync` in a folder that is not there, or whose `projectId` changed, the command names the organization and project and asks once; a yes is recorded, a no stops the command before any sync. Without a terminal to ask in (stdin or stdout not a TTY), it refuses with exit `2`.
 
-Before syncing, `poli watch` and `poli dev` also check with the API that the manifest's `orgSlug`, `orgId`, `projectId` and `projectSlug` all name the same project (sync writes to `projectId` in the `orgSlug` organization; render and publish address `projectSlug` with `orgId`). A manifest whose ids disagree, or whose `orgSlug` names none of your organizations, is refused before any write (exit `6`); `poli publish` with a session refuses it too.
+Before syncing, `poli dev` and `poli sync` also check with the API that the manifest's `orgSlug`, `orgId`, `projectId` and `projectSlug` all name the same project (sync writes to `projectId` in the `orgSlug` organization; render and publish address `projectSlug` with `orgId`). A manifest whose ids disagree, or whose `orgSlug` names none of your organizations, is refused before any write (exit `6`); `poli publish` with a session refuses it too.
+
+#### Draft bases
+
+Next to the confirmed links, `~/.polipage/draft-bases.json` (mode `0600`) keeps, per folder (its real path) and project id, the SHA-256 of each file's bytes as the draft and the folder last agreed on it, and the [conflicts](#conflicts) not resolved yet. Every sync sends each change with that base, and the API refuses the whole sync when a file changed in the draft since (someone else's change is never overwritten). `poli clone` writes the folder's bases; `poli link`, `poli init --starter` and `poli unlink` forget them. A linked folder with none (just linked, or linked by an older CLI) is reconciled by the next `poli dev` or `poli sync` before anything is sent: a file with the draft's bytes (for `poli-page.json`, the same content the API stores, whatever its formatting and `cloud:` block) gets its base, a file only the folder has is sent as new, and a file that differs, or one only the draft has, is a conflict. Deleting the file is safe: the next sync reconciles.
 
 #### `poli unlink`
 
-Removes the `cloud:` section from `poli-page.json`, even one whose ids are invalid, and forgets the folder's [confirmed link](#confirmed-links), so a `cloud:` block that comes back later (a pull, a checkout) is asked about again. Local files are preserved.
+Removes the `cloud:` section from `poli-page.json`, even one whose ids are invalid, and forgets the folder's [confirmed link](#confirmed-links) and [draft bases](#draft-bases), so a `cloud:` block that comes back later (a pull, a checkout) is asked about again. Local files are preserved.
 
-#### `poli watch`
+#### `poli dev --no-preview`
 
-Auto-syncs the local project to the cloud draft on every save. Debounce 2s. Each batch sends only the SHA-256 delta via `PATCH /api/organizations/:orgId/projects/:projectId/files`. It syncs the same file set as [`poli publish`](#poli-publish), each file with its encoding (`base64` for assets, `utf8` otherwise); other files are not tracked.
+Syncs each save to the cloud draft, with no server, no browser and no render: [`poli dev`](#poli-dev-template)'s sync, start-up and conflict handling, for when the editor or another tool shows the result. It needs no TTY, so it runs in a script or next to another dev server. A template argument, `--port`, `--data` or `--no-open` with it exits `2`: they only configure the preview.
 
 ```bash
-poli watch
+poli dev --no-preview
 ```
 
-Resilience built in:
+It syncs the same file set as [`poli publish`](#poli-publish), each file with its encoding (`base64` for assets, `utf8` otherwise), 300 ms after the last save. A file whose name some systems cannot hold (`:`, a reserved name such as `con`, a name ending in `.` or a space) is named once and never sent nor deleted. Network errors are retried with an exponential backoff (1s up to 30s), `503 ORGANIZATION_MIGRATING` after 5 seconds; other errors are shown and the next save retries.
 
-- Network errors → exponential backoff (1s, 2s, 4s, 8s, 16s, 30s capped, reset on success)
-- `503 ORGANIZATION_MIGRATING` → 5-second retry
-- Other API errors → logged, watch continues, next save retries
+#### `poli sync`
 
-Requires a TTY. Refused with exit `2` when run in a non-interactive context. Syncs only a [confirmed link](#confirmed-links): the first run in a cloned folder asks first. If
-you need the same sync inside a script or alongside a browser preview, use
-[`poli dev`](#poli-dev-template), which has no TTY requirement.
+Syncs the folder with its cloud draft once, and settles [conflicts](#conflicts). A folder with no [draft bases](#draft-bases) is reconciled first.
+
+```bash
+poli sync                                                    # send what changed since the last sync
+poli sync --keep-mine -- templates/invoice/invoice.html      # settle a conflict with your file
+poli sync --take-theirs -- tailwind.css                      # settle it with the draft's file
+```
+
+- `--keep-mine <path...>`: your files win: each is sent over the draft's (a file the draft deleted is sent as new, and a file you do not have is deleted from the draft).
+- `--take-theirs <path...>`: the draft's files win: each replaces yours (for `poli-page.json`, the fields the API stores; your `cloud:` block and other keys stay), or your file is deleted when the draft deleted it. A file that changed again, in the draft or here, since the conflict was reported is not written and stays in conflict.
+- Put `--` before the paths so none is read as a flag. Every path must be an open conflict: one that is not, or a path given to both flags, exits `2` with no flag applied.
+- Conflicts left: printed with the two commands that settle them, exit `7`.
+- Piped, or with `--json`, it prints `{ synced, conflicts }` (`synced`: the files sent; `conflicts`: `{ path, remoteSha256 }`, `remoteSha256` `null` when the draft deleted the file).
+- Network errors are retried 4 times (1, 2, 4 then 8 s apart), then it exits `3`, so a script or a CI job never hangs on a network that is down. Ctrl-C stops it between requests and during a wait, with exit `130` (`143` on SIGTERM), the shell's codes for an interrupted command; a second Ctrl-C exits at once.
+
+#### Conflicts
+
+A file changed both here and in the cloud draft since the last sync (by a teammate, the editor or another machine) is a conflict: nothing is overwritten, `poli sync` still sends every other change, and the file stays out of every sync until it is settled. A file whose bytes are the same on both sides is not one. A file found by the reconciliation of a folder with no [draft bases](#draft-bases) is said to differ from the cloud draft: nobody knows which side changed it.
+
+- `poli dev` in a terminal asks for each file: **Keep mine**, **Take the cloud's** or **Skip for now** (left out for the session, listed in the status line and on the preview page). A file the draft has and this folder does not (deleted here, or never synced) is asked with **Keep mine (delete it from the draft)**, and **Skip for now** as the default.
+- In the printed list, such a file is marked `(not in this folder: keep-mine deletes it from the draft)`.
+- `poli dev` without a terminal (piped, `concurrently`, a Procfile) and `poli sync` print the files and the commands that settle them, then exit `7`:
+
+```
+1 file(s) changed both here and in the cloud draft since the last sync:
+  templates/invoice/invoice.html
+Keep your version:
+  poli sync --keep-mine -- templates/invoice/invoice.html
+Or take the cloud's:
+  poli sync --take-theirs -- templates/invoice/invoice.html
+```
 
 ### Live development
 
@@ -311,6 +363,7 @@ poli dev -d ./big.json   # render every template against your own data
 | `-p, --port <n>`     | `7654`             | Port to bind on `127.0.0.1`. Walks upwards when it is busy. |
 | `-d, --data <path>`  | the template mock  | JSON data file, same shape as `poli render -d`; saving it re-renders when it is inside the project. |
 | `--no-open`          | opens the browser  | Skip launching a browser on start.                          |
+| `--no-preview`       | preview            | Only sync: see [`poli dev --no-preview`](#poli-dev---no-preview). |
 | `[template]`         | first in manifest  | Which template to show first.                               |
 
 The served page gives you:
@@ -334,8 +387,8 @@ The served page gives you:
 
 Notes:
 
-- **No TTY required.** Unlike `poli watch`, `poli dev` is a server and runs
-  happily with its stdout piped, so you can compose it into your own dev script:
+- **No TTY required.** `poli dev` is a server and runs happily with its stdout
+  piped, so you can compose it into your own dev script:
 
   ```json
   { "scripts": { "dev": "concurrently \"poli dev --no-open\" \"vite\"" } }
@@ -349,8 +402,10 @@ Notes:
 - Only its own page can change the view: a `POST` from another site (or from
   any client that sends neither `Sec-Fetch-Site: same-origin` nor the server's
   own `Origin`) gets a `403`, and no other site can frame the page.
-- On start it pushes the whole working tree to the draft, so the first render
-  reflects your local files rather than whatever the draft last contained.
+- On start it sends the files changed since the last sync, including those
+  changed while it was stopped, so the first render reflects your local files.
+  A folder with no [draft bases](#draft-bases) is reconciled first: nothing is
+  sent over the draft, and each file that differs is a [conflict](#conflicts).
 - Failures are surfaced, not fatal: a render that errors, a rejected sync, a
   broken `poli-page.json`, or a dropped connection leave the server up and the
   page serving.
@@ -378,7 +433,7 @@ poli publish --env live --yes      # protected environment, no prompt (scripts)
 
 - **Environment names** are 1-20 characters: lowercase letters, digits and single inner hyphens, starting with a letter. A name that breaks this rule is refused before any call (exit `2`). An environment that does not exist in the organization is refused with the list of the ones that do (exit `2`).
 - **The bundle** is the project file set: `poli-page.json`, `tailwind.css`, the `.html`, `.json` and `.css` files under `templates/<slug>/`, the `.html` files under `partials/`, the `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp` and `.svg` files under `assets/images/` and `assets/icons/` (the image types the engine renders), and the `.woff2`, `.woff`, `.ttf` and `.otf` files under `assets/fonts/`, extensions in any letter case. Anything else (`.gitignore`, `README.md`, `*.log`, `.DS_Store`) is left out, a file of another type under `assets/images/` or `assets/icons/` with a warning that names it (but not `.gitkeep`, `.keep`, `.DS_Store`, `Thumbs.db` or `desktop.ini`), and so is every `node_modules/`, `.git/`, `output/`, `dist/` and `.poli/` directory at any depth. Assets are sent base64-encoded, every other file as UTF-8. A bundle over 5 MiB, or a message over 500 characters, is refused before any call (exit `2`).
-- **Limits.** Only `poli-page.json`, `tailwind.css`, `templates/`, `partials/` and `assets/` are walked, and every file's size is checked before any is read. A file over 4 MiB, more than 1000 files, or files adding up to more than 5 MiB fail the command before any call, naming the file or the limit (exit `2`); nothing is sent. These are the API's limits, and `poli link`, `poli watch` and `poli dev` apply them too.
+- **Limits.** Only `poli-page.json`, `tailwind.css`, `templates/`, `partials/` and `assets/` are walked, and every file's size is checked before any is read. A file over 4 MiB, more than 1000 files, or files adding up to more than 5 MiB fail the command before any call, naming the file or the limit (exit `2`); nothing is sent. These are the API's limits, and `poli link`, `poli dev` and `poli sync` apply them too.
 - **Protected environments** (`live` by default) accept a publish from an owner or an admin only. In a terminal, `poli publish` asks for confirmation first; without a TTY it needs `--yes`. `CI=true` does not stand in for `--yes`. Without the role, the API refuses with `ENVIRONMENT_PROTECTED` (exit `5`).
 - **With a service key** (`POLI_PAGE_API_KEY`; the key wins over a `poli login` session when both are there): the CLI calls `GET /v1/me`, then publishes to the manifest's `cloud.projectSlug` with no organization header, since the key carries its organization. `--env` must name the key's own environment, or the publish is refused before any upload, naming it (exit `2`). When the manifest has a `cloud.orgId`, the key must belong to that organization (the one `GET /v1/me` names), or the publish is refused before any upload, naming both organizations (exit `2`): the key would otherwise publish to a project of the same slug in its own organization. A standard key is refused with "Standard API keys can only render. Use a service key or `poli login`." (exit `5`); with a session stored, the standard-key, `--env` and organization refusals all say to unset `POLI_PAGE_API_KEY` to use the session instead. There is no prompt and no environment check on the CLI side: the API applies the protected-environment rule, and a service key without the `admin` role gets `ENVIRONMENT_PROTECTED` (exit `5`).
 - **One publish at a time** per project and environment: while one runs, a second gets `PUBLISH_IN_PROGRESS` (exit `3`). It is not retried; run it again once the first one is done.
@@ -612,9 +667,9 @@ Every command that returns a payload (renders, descriptors, publishes) follows t
 
 Either the summary **or** the JSON — never both at once. Errors always go to stderr with a clear message.
 
-Commands that take this contract: `render`, `documents get`, `documents preview`, `documents thumbnails`, `whoami`, `publish`, `env list`, `env remove-project`, `init --starter`.
+Commands that take this contract: `render`, `documents get`, `documents preview`, `documents thumbnails`, `whoami`, `publish`, `env list`, `env remove-project`, `init --starter`, `clone`, `sync`.
 
-Imperative commands (`init` without `--starter`, `new`, `link`, `unlink`, `logout`, `documents delete`, `watch`, `login`) don't have a JSON payload to forward — they just acknowledge with a `✓` line on success.
+Imperative commands (`init` without `--starter`, `new`, `link`, `unlink`, `logout`, `documents delete`, `login`) don't have a JSON payload to forward: they just acknowledge with a `✓` line on success.
 
 ---
 
@@ -629,6 +684,7 @@ Imperative commands (`init` without `--starter`, `new`, `link`, `unlink`, `logou
 | `4`  | Not authenticated: run `poli login` or set `POLI_PAGE_API_KEY`; or the API answered `MISSING_API_KEY`, `INVALID_API_KEY` or `API_KEY_EXPIRED` |
 | `5`  | Not authorized (insufficient role, protected environment, `PROJECT_OUT_OF_SCOPE`, `THUMBNAILS_NOT_AVAILABLE`) |
 | `6`  | Invalid local state (no project, invalid `poli-page.json`, project not linked, empty folder where required) |
+| `7`  | Conflict: files changed both here and in the cloud draft, not settled (see [conflicts](#conflicts))     |
 
 These map to the centralised `ExitCode` constants in `src/exit-codes.ts`. Every handler routes errors through `errorToExitCode(err)`.
 
@@ -761,7 +817,7 @@ You're in session mode and the local manifest has no `cloud:` block. Either run 
 
 ### `This folder is linked to project "<name>" (<slug>) of organization "<name>" (<slug>), a link you have not confirmed on this machine...`
 
-`poli watch` or `poli dev` found a `cloud:` block (from a clone, say) that is not in your `~/.polipage/links.json`, and had no terminal to ask in. Run the command once in a terminal and answer yes, or run `poli unlink`, then `poli link`. Exit code `2`. See [confirmed links](#confirmed-links).
+`poli dev` or `poli sync` found a `cloud:` block (from a cloned repository, say) that is not in your `~/.polipage/links.json`, and had no terminal to ask in. Run the command once in a terminal and answer yes, or run `poli unlink`, then `poli link`. Exit code `2`. See [confirmed links](#confirmed-links).
 
 ### `The cloud block of poli-page.json names more than one project: ...`
 
@@ -801,11 +857,15 @@ Thumbnails via `poli documents thumbnails` are a paid-tier feature. Upgrade to S
 
 Your org has crossed the monthly cap on `live` PDF renders (counted across `poli render` in any environment other than `sandbox` and `poli documents thumbnails` on a document of such an environment). Wait until the next billing period or raise the cap from your dashboard. Exit code `3`.
 
+### `N file(s) changed both here and in the cloud draft since the last sync`
+
+Someone changed these files in the cloud draft since your last sync, and you changed them too. Nothing was overwritten. Keep yours or take the draft's with the `poli sync` command printed under the message, or run `poli dev` in a terminal to be asked. Exit code `7`. See [conflicts](#conflicts).
+
 ### `503 ORGANIZATION_MIGRATING`
 
-Your org is being migrated to a new tier. `poli watch` retries automatically after 5s. Other commands surface the error — retry by hand once the migration completes (typically under a minute).
+Your org is being migrated to a new tier. `poli dev` and `poli sync` retry automatically after 5s. Other commands surface the error: retry by hand once the migration completes (typically under a minute).
 
-### `poli watch` doesn't fire on save
+### `poli dev` doesn't sync on save
 
 Make sure the file is in the project file set, as [`poli publish`](#poli-publish) defines the bundle (only some file types count under each folder, e.g. `templates/<slug>/logo.svg` does not): no other file triggers a sync, except the `poli dev --data` file. The watcher does not follow symlinks: a file reached through a symlinked directory is not watched. The watcher uses `chokidar` v5; if your editor saves via "atomic write + rename" (some Vim setups), the rename event fires within the debounce window and triggers a sync.
 

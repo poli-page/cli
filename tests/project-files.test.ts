@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
 	IMAGE_EXTENSIONS,
 	isAcceptedProjectPath,
+	isPortableProjectPath,
 	projectFileEncoding,
 	toProjectFileEntries,
 } from '../src/project-files.js';
@@ -66,6 +67,37 @@ describe('isAcceptedProjectPath — the file set the API accepts', () => {
 		'sub/tailwind.css',
 	])('refuses %s', (path) => {
 		expect(isAcceptedProjectPath(path)).toBe(false);
+	});
+});
+
+describe('isPortableProjectPath: a path every OS can write', () => {
+	it.each([
+		'poli-page.json',
+		'templates/invoice/invoice.html',
+		'templates/invoice/a.b.json',
+		'assets/images/console.png',
+		'partials/connect.html',
+	])('accepts %s', (path) => {
+		expect(isPortableProjectPath(path)).toBe(true);
+	});
+
+	it.each([
+		['', 'empty'],
+		['/abs.html', 'leading slash'],
+		['templates\\a\\a.html', 'backslash'],
+		['templates/a/c:d.html', 'colon'],
+		['templates//a.html', 'empty segment'],
+		['templates/./a/a.html', 'dot segment'],
+		['templates/../a.html', 'dot-dot segment'],
+		['templates/a./a.html', 'segment ending in a dot'],
+		['templates/a /a.html', 'segment ending in a space'],
+		['partials/con.html', 'reserved name'],
+		['partials/NUL', 'reserved name, any case'],
+		['partials/Com1.part.html', 'reserved name before the first dot'],
+		['assets/images/lpt9.png', 'reserved name'],
+		['aux/x.html', 'reserved folder'],
+	])('refuses %s (%s)', (path) => {
+		expect(isPortableProjectPath(path)).toBe(false);
 	});
 });
 

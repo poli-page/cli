@@ -10,7 +10,7 @@
  * These tests pin the new shape so the bug cannot silently come back.
  */
 
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { createProgram } from '../src/program.js';
 import { createApiClient } from '../src/api-client.js';
 
@@ -115,5 +115,83 @@ describe('cli program shape — init', () => {
 		const longs = cmd.options.map((o) => o.long);
 		expect(longs).toEqual(expect.arrayContaining(['--starter', '--org', '--force']));
 		expect(cmd.helpInformation()).toContain('getting-started');
+	});
+});
+
+describe('cli program shape: clone', () => {
+	const cmd = findCommand('clone');
+
+	it('takes <target> and an optional [dir]', () => {
+		const args = (
+			cmd as unknown as {
+				registeredArguments: { name(): string; required: boolean }[];
+			}
+		).registeredArguments;
+		expect(args.map((a) => [a.name(), a.required])).toEqual([
+			['target', true],
+			['dir', false],
+		]);
+		expect(cmd.usage()).toContain('<target> [dir]');
+	});
+
+	it('exposes --json', () => {
+		expect(cmd.options.map((o) => o.flags)).toContain('--json');
+	});
+});
+
+describe('cli program shape: sync', () => {
+	const cmd = findCommand('sync');
+
+	it('takes no positional argument', () => {
+		const args = (cmd as unknown as { registeredArguments: unknown[] }).registeredArguments;
+		expect(args).toHaveLength(0);
+	});
+
+	it('exposes --keep-mine <path...>, --take-theirs <path...> and --json', () => {
+		expect(cmd.options.map((o) => o.flags)).toEqual(
+			expect.arrayContaining(['--keep-mine <path...>', '--take-theirs <path...>', '--json'])
+		);
+	});
+});
+
+describe('cli program shape: link', () => {
+	it('exposes --org, --existing and --project <slug>', () => {
+		const flags = findCommand('link').options.map((o) => o.flags);
+		expect(flags).toEqual(
+			expect.arrayContaining(['--org <slug>', '--existing', '--project <slug>'])
+		);
+	});
+});
+
+// `poli dev --no-preview` is the sync loop `poli watch` was: one loop, one command.
+describe('cli program shape: dev replaces watch', () => {
+	it('lists no `watch` command', () => {
+		expect(createProgram().helpInformation()).not.toMatch(/^ {2}watch\b/m);
+	});
+
+	it.each(['watch', 'watch --debounce 100 extra'])(
+		'`poli %s` exits 2 and names the replacement',
+		async (line) => {
+			const argv = line.split(' ');
+			const saved = process.exitCode;
+			const errors: string[] = [];
+			const spy = vi.spyOn(console, 'error').mockImplementation((m: unknown = '') => {
+				errors.push(String(m));
+			});
+			try {
+				await createProgram().parseAsync(argv, { from: 'user' });
+				expect(process.exitCode).toBe(2);
+				expect(errors.join('\n')).toContain('poli watch was removed: use poli dev --no-preview');
+			} finally {
+				spy.mockRestore();
+				process.exitCode = saved;
+			}
+		}
+	);
+
+	it('has `dev --no-preview`', () => {
+		const cmd = findCommand('dev');
+		expect(cmd.options.map((o) => o.flags)).toContain('--no-preview');
+		expect(cmd.opts().preview).toBe(true);
 	});
 });

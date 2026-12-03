@@ -19,6 +19,8 @@ export const ExitCode = {
 	NOT_AUTHENTICATED: 4,
 	NOT_AUTHORIZED: 5,
 	INVALID_LOCAL_STATE: 6,
+	/** A sync refused for files someone else changed, still unresolved. */
+	CONFLICT: 7,
 } as const;
 
 export type ExitCodeValue = (typeof ExitCode)[keyof typeof ExitCode];
@@ -55,7 +57,7 @@ import { ManifestValidationError } from './manifest.schema.js';
  * catch blocks instead of hardcoding `process.exitCode = 1`.
  *
  * Honours an explicit `exitCode` property on the error if present (used
- * by sentinels like TtyRequiredError).
+ * by sentinels like UsageError).
  */
 export function errorToExitCode(err: unknown): ExitCodeValue {
 	if (err && typeof err === 'object' && 'exitCode' in err) {
