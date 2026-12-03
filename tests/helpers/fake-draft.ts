@@ -16,6 +16,11 @@ function sha(bytes: Buffer): string {
 
 const URL_PREFIX = 'https://files.example/draft/';
 
+function mockOf(path: string): string | null {
+	const match = /^templates\/([^/]+)\/([^/]+)\.html$/.exec(path);
+	return match && match[1] === match[2] ? `templates/${match[1]}/${match[1]}.json` : null;
+}
+
 export interface FakeDraft {
 	/** The draft as the server holds it, by path. */
 	files: Map<string, Buffer>;
@@ -87,7 +92,12 @@ export function createFakeDraft(initial: Record<string, string | Buffer> = {}): 
 					written.push({ path: entry.path, sha256: sha(bytes) });
 				}
 				for (const entry of body.deleted) {
-					files.delete(typeof entry === 'string' ? entry : entry.path);
+					const path = typeof entry === 'string' ? entry : entry.path;
+					files.delete(path);
+					// As the API: deleting a template deletes its mock, checked
+					// only when the body names the mock with its own base.
+					const mock = mockOf(path);
+					if (mock) files.delete(mock);
 				}
 				const syncedAt = '2026-12-03T10:00:00.000Z';
 				// The client reads an answer without `files` as an empty list.

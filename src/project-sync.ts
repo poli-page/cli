@@ -1,10 +1,22 @@
 import { constants, type Stats } from 'node:fs';
 import { lstat, open, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { DraftConflictError, type ApiClient, type PatchFilesBody } from './api-client.js';
+import {
+	ApiError,
+	DraftConflictError,
+	type ApiClient,
+	type PatchFilesBody,
+} from './api-client.js';
 import type { CloudContext } from './cloud-context.js';
 import { MANIFEST_FILENAME } from './constants.js';
-import { forgetBases, readBases, updateBases, type DraftBase } from './draft-bases.js';
+import {
+	forgetBases,
+	readBases,
+	readPending,
+	updateBases,
+	type DraftBase,
+	type PendingConflict,
+} from './draft-bases.js';
 import { reconcileDraft, settleConflicts, type Conflict } from './draft-files.js';
 import { UsageError } from './exit-codes.js';
 import { oneLine } from './output.js';
@@ -289,41 +301,68 @@ export interface ProjectSyncerOptions {
 export interface ProjectSyncer {
 	/**
 	 * Start-up: reconcile when the folder has no bases, then one sync of the
-	 * files changed since the stored local hashes. Throws `DraftConflictError`
-	 * with every conflict found, after syncing the other files.
+	 * files changed since the stored local hashes. Same contract as `sync()`.
 	 */
 	start(): Promise<ProjectSyncOutcome>;
 	/**
-	 * Send the files changed since the stored local hashes, except paused
-	 * ones, then store the answer's hashes. On a conflict, nothing is
-	 * written: the conflicting paths are paused, the error rethrown, and the
-	 * next sync sends the others.
+	 * Send the files changed since the stored local hashes, except the
+	 * paths of unresolved conflicts, then store the answer's hashes. A
+	 * refused sync writes nothing: its conflicts become pending (stored,
+	 * paused) and a `SyncConflictError` is thrown. While the folder has
+	 * pending conflicts, from this process or an earlier one, every sync
+	 * sends the other files and then throws `SyncConflictError` listing them,
+	 * with what it sent in `outcome`.
 	 */
 	sync(): Promise<ProjectSyncOutcome>;
-	/** Paths left out of every sync until resumed, sorted. */
+	/** Paths of the pending conflicts as of the last sync, sorted: left out until resolved. */
 	paused(): string[];
-	/** Puts paths back into the sync, once their conflict is resolved. */
+	/**
+	 * Puts paths back into the sync once `resolveConflicts` has resolved
+	 * them; a path still pending in the store is paused again by the next sync.
+	 */
 	resume(paths: string[]): void;
 }
 
 /** Conflicts settled silently in a row before the sync gives up on retrying. */
 const MAX_SETTLE_ROUNDS = 3;
 
-function conflictError(conflicts: Conflict[]): DraftConflictError {
-	return new DraftConflictError(
-		`${conflicts.length} file(s) changed in the cloud draft since the last sync.`,
-		undefined,
-		{ error: 'DRAFT_CONFLICT', conflicts }
-	);
+/**
+ * A sync that still has unresolved conflicts: their paths were left out,
+ * every other change was sent (`outcome`). Thrown by every sync while the
+ * folder has pending conflicts, so none goes unreported.
+ */
+export class SyncConflictError extends DraftConflictError {
+	constructor(
+		conflicts: Conflict[],
+		readonly outcome: ProjectSyncOutcome
+	) {
+		super(
+			`${conflicts.length} file(s) changed in the cloud draft since the last sync.`,
+			undefined,
+			{ error: 'DRAFT_CONFLICT', conflicts }
+		);
+	}
 }
 
 function byPath(a: { path: string }, b: { path: string }): number {
 	return a.path < b.path ? -1 : a.path > b.path ? 1 : 0;
 }
 
+function asConflicts(pending: PendingConflict[]): Conflict[] {
+	return pending.map(({ path, remoteSha256 }) => ({ path, remoteSha256 })).sort(byPath);
+}
+
+/** `templates/{slug}/{slug}.html`: the API deletes `{slug}.json` with it. */
+const TEMPLATE_HTML_RE = /^templates\/([^/]+)\/([^/]+)\.html$/;
+
+function mockOfTemplate(path: string): string | null {
+	const match = TEMPLATE_HTML_RE.exec(path);
+	return match && match[1] === match[2] ? `templates/${match[1]}/${match[1]}.json` : null;
+}
+
 export function createProjectSyncer(options: ProjectSyncerOptions): ProjectSyncer {
 	const { cwd, client, ctx, homeDir } = options;
-	const pausedPaths = new Set<string>();
+	let pausedPaths = new Set<string>();
 	const namedNonPortable = new Set<string>();
 	const onNonPortable =
 		options.onNonPortable ??
@@ -333,24 +372,25 @@ export function createProjectSyncer(options: ProjectSyncerOptions): ProjectSynce
 					'Rename it to sync it.'
 			));
 
-	function pause(conflicts: Conflict[]): void {
-		for (const { path } of conflicts) pausedPaths.add(path);
-	}
-
-	/** The stored bases; a folder with none is reconciled first, its conflicts paused and returned. */
+	/**
+	 * The stored bases and pending conflicts; a folder with none is
+	 * reconciled first. Pending paths are paused.
+	 */
 	async function loadBases(): Promise<{
 		bases: Record<string, DraftBase>;
-		conflicts: Conflict[];
+		pending: PendingConflict[];
 	}> {
-		const stored = await readBases(cwd, ctx.projectId, homeDir);
-		if (stored) return { bases: stored, conflicts: [] };
-		const conflicts = await reconcileDraft(ctx, cwd, client, homeDir);
-		pause(conflicts);
-		const bases = await readBases(cwd, ctx.projectId, homeDir);
-		// `reconcileDraft` has just written them: gone means another process
-		// forgot them meanwhile. Never send without bases.
-		if (!bases) throw new Error('The draft bases of this folder could not be recorded.');
-		return { bases, conflicts };
+		let bases = await readBases(cwd, ctx.projectId, homeDir);
+		if (!bases) {
+			await reconcileDraft(ctx, cwd, client, homeDir);
+			bases = await readBases(cwd, ctx.projectId, homeDir);
+			// `reconcileDraft` has just written them: gone means another process
+			// forgot them meanwhile. Never send without bases.
+			if (!bases) throw new Error('The draft bases of this folder could not be recorded.');
+		}
+		const pending = (await readPending(cwd, ctx.projectId, homeDir)) ?? [];
+		pausedPaths = new Set(pending.map((p) => p.path));
+		return { bases, pending };
 	}
 
 	/** One request: what changed since `bases`, minus paused paths. */
@@ -372,10 +412,29 @@ export function createProjectSyncer(options: ProjectSyncerOptions): ProjectSynce
 			sentHashes.set(path, hash);
 		}
 		const nonPortable = new Set(local.nonPortable);
-		for (const path of Object.keys(bases).sort()) {
+		const deletions = new Map<string, string | null>();
+		for (const path of Object.keys(bases)) {
 			if (local.hashes.has(path) || nonPortable.has(path) || pausedPaths.has(path)) continue;
-			body.deleted.push({ path, baseSha256: bases[path]!.server });
+			deletions.set(path, bases[path]!.server);
 		}
+		// Deleting a template deletes its mock in the draft too: the mock
+		// goes with its own base, so a mock someone else changed is a
+		// conflict, not a silent loss; a paused mock holds the template back.
+		for (const path of [...deletions.keys()]) {
+			const mock = mockOfTemplate(path);
+			if (!mock || deletions.has(mock)) continue;
+			if (pausedPaths.has(mock) || nonPortable.has(mock)) {
+				deletions.delete(path);
+				continue;
+			}
+			deletions.set(mock, bases[mock]?.server ?? null);
+			body.added = body.added.filter((e) => e.path !== mock);
+			body.modified = body.modified.filter((e) => e.path !== mock);
+			sentHashes.delete(mock);
+		}
+		body.deleted = [...deletions]
+			.map(([path, baseSha256]) => ({ path, baseSha256 }))
+			.sort(byPath);
 		body.added.sort(byPath);
 		body.modified.sort(byPath);
 
@@ -411,8 +470,7 @@ export function createProjectSyncer(options: ProjectSyncerOptions): ProjectSynce
 	}
 
 	async function sync(): Promise<ProjectSyncOutcome> {
-		const loaded = await loadBases();
-		let bases = loaded.bases;
+		let { bases, pending } = await loadBases();
 		for (let round = 1; ; round++) {
 			const local = await readSyncableFiles(cwd);
 			for (const path of local.nonPortable) {
@@ -426,17 +484,36 @@ export function createProjectSyncer(options: ProjectSyncerOptions): ProjectSynce
 			} catch (err) {
 				if (!(err instanceof DraftConflictError)) throw err;
 				const left = await settleConflicts(ctx, cwd, client, err.conflicts, local, homeDir);
-				if (left.length > 0 || round === MAX_SETTLE_ROUNDS) {
-					const reported = left.length > 0 ? left : err.conflicts;
-					pause(reported);
-					throw conflictError([...loaded.conflicts, ...reported].sort(byPath));
+				if (left.length > 0) {
+					const added = left.map((c) => ({
+						...c,
+						localSha256: local.hashes.get(c.path) ?? null,
+					}));
+					await updateBases(cwd, ctx.projectId, { addPending: added }, homeDir);
+					for (const { path } of left) pausedPaths.add(path);
+					const reported = new Map(
+						[...asConflicts(pending), ...left].map((c) => [c.path, c])
+					);
+					throw new SyncConflictError([...reported.values()].sort(byPath), {
+						changed: false,
+						changedPaths: [],
+					});
+				}
+				if (round === MAX_SETTLE_ROUNDS) {
+					// Each conflict settled (the draft held this folder's own
+					// bytes), yet the draft kept moving: not a conflict to ask about.
+					throw new ApiError(
+						'DRAFT_BUSY',
+						409,
+						'The cloud draft kept changing during the sync. Try again.'
+					);
 				}
 				// Each conflict was this folder's own change already in the
 				// draft (a sync whose answer was lost): send the rest now.
-				bases = (await loadBases()).bases;
+				({ bases, pending } = await loadBases());
 				continue;
 			}
-			if (loaded.conflicts.length > 0) throw conflictError(loaded.conflicts);
+			if (pending.length > 0) throw new SyncConflictError(asConflicts(pending), outcome);
 			return outcome;
 		}
 	}

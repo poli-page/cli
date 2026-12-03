@@ -3,7 +3,14 @@ import { lstat, readFile, unlink } from 'node:fs/promises';
 import type { ApiClient, DraftConflict, DraftFile } from './api-client.js';
 import type { CloudContext } from './cloud-context.js';
 import { MANIFEST_FILENAME } from './constants.js';
-import { manifestsEquivalent, updateBases, writeBases, type DraftBase } from './draft-bases.js';
+import {
+	manifestsEquivalent,
+	readPending,
+	updateBases,
+	writeBases,
+	type DraftBase,
+	type PendingConflict,
+} from './draft-bases.js';
 import { ExitCode } from './exit-codes.js';
 import { oneLine } from './output.js';
 import {
@@ -267,7 +274,8 @@ async function sameManifest(
  * --starter`). A local file with the draft's hash, or a manifest that
  * stores the same, gets that base; a file only the folder has stays
  * unbased (sent later with base `null`); a file that differs, or one only
- * the draft has, is a conflict. Records the bases, sends nothing, and
+ * the draft has, is a conflict. Records the bases and the conflicts (as
+ * pending, so a later process still finds them), sends nothing, and
  * returns the conflicts sorted by path.
  */
 export async function reconcileDraft(
@@ -294,8 +302,13 @@ export async function reconcileDraft(
 		if (same) bases[file.path] = { server: file.sha256, local: hash };
 		else conflicts.push({ path: file.path, remoteSha256: file.sha256 });
 	}
-	await writeBases(cwd, ctx.projectId, bases, homeDir);
-	return conflicts.sort(byPath);
+	conflicts.sort(byPath);
+	const pending: PendingConflict[] = conflicts.map((c) => ({
+		...c,
+		localSha256: local.hashes.get(c.path) ?? null,
+	}));
+	await writeBases(cwd, ctx.projectId, bases, homeDir, pending);
+	return conflicts;
 }
 
 /**
@@ -340,7 +353,12 @@ export async function settleConflicts(
 		left.push(conflict);
 	}
 	if (Object.keys(set).length > 0 || remove.length > 0) {
-		await updateBases(cwd, ctx.projectId, { set, remove }, homeDir);
+		await updateBases(
+			cwd,
+			ctx.projectId,
+			{ set, remove, removePending: [...Object.keys(set), ...remove] },
+			homeDir
+		);
 	}
 	return left;
 }
@@ -423,12 +441,16 @@ async function removeLocalFile(cwd: string, path: string): Promise<void> {
  * - `mine`: the draft's current hash becomes the base, so the next sync
  *   sends the local file over it (or, `null`, sends it as new).
  * - `theirs`: the draft is listed afresh; a file whose hash moved again
- *   since the conflict is not written and comes back as still in conflict.
- *   Otherwise the verified download replaces the local file (the manifest
- *   keeps `cloud` and its client-only keys), or, `null`, the local file is
- *   deleted.
+ *   since the conflict, or whose local file changed since then, is not
+ *   written and comes back as still in conflict. Otherwise the verified
+ *   download replaces the local file (the manifest keeps `cloud` and its
+ *   client-only keys), or, `null`, the local file is deleted.
  *
- * Returns the conflicts still open, with the draft's new hash.
+ * Resolved paths leave the folder's pending conflicts. A folder with no
+ * entry in the store (never reconciled, or forgotten) is left untouched:
+ * every resolution comes back as still open, and the next sync reconciles.
+ *
+ * Returns the conflicts still open, with the draft's current hash.
  */
 export async function resolveConflicts(
 	ctx: CloudContext,
@@ -442,11 +464,16 @@ export async function resolveConflicts(
 			throw new DraftListingError(`This CLI will not write ${quote(path)}.`);
 		}
 	}
+	const pending = await readPending(cwd, ctx.projectId, homeDir);
+	if (!pending) return resolutions.map(({ path, remoteSha256 }) => ({ path, remoteSha256 }));
+	const atConflict = new Map(pending.map((p) => [p.path, p]));
+
 	const list = () => client.listDraftFiles(ctx.session, ctx.orgId, ctx.projectId);
 	let fresh: Map<string, DraftFile> | undefined;
+	let local: SyncableFiles | undefined;
 	const set: Record<string, DraftBase> = {};
 	const remove: string[] = [];
-	const left: Conflict[] = [];
+	const left: PendingConflict[] = [];
 
 	for (const { path, choice, remoteSha256 } of resolutions) {
 		if (choice === 'mine') {
@@ -459,9 +486,17 @@ export async function resolveConflicts(
 		}
 
 		fresh ??= new Map((await list()).map((f) => [f.path, f]));
+		local ??= await readSyncableFiles(cwd);
 		const now = fresh.get(path);
-		if ((now?.sha256 ?? null) !== remoteSha256) {
-			left.push({ path, remoteSha256: now?.sha256 ?? null });
+		const localNow = local.hashes.get(path) ?? null;
+		const localThen = atConflict.get(path)?.localSha256;
+		// Either side moved since the user saw the conflict: taking the
+		// draft's now would drop a change they never saw.
+		if (
+			(now?.sha256 ?? null) !== remoteSha256 ||
+			(localThen !== undefined && localThen !== localNow)
+		) {
+			left.push({ path, remoteSha256: now?.sha256 ?? null, localSha256: localNow });
 			continue;
 		}
 		if (!now) {
@@ -480,8 +515,12 @@ export async function resolveConflicts(
 		set[path] = { server: now.sha256, local: localHashOf(path, written) };
 	}
 
-	if (!(await updateBases(cwd, ctx.projectId, { set, remove }, homeDir))) {
-		await writeBases(cwd, ctx.projectId, set, homeDir);
-	}
-	return left;
+	const resolved = resolutions.map((r) => r.path).filter((p) => !left.some((l) => l.path === p));
+	await updateBases(
+		cwd,
+		ctx.projectId,
+		{ set, remove, removePending: resolved, addPending: left },
+		homeDir
+	);
+	return left.map(({ path, remoteSha256 }) => ({ path, remoteSha256 }));
 }

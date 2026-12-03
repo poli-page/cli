@@ -1,15 +1,17 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createHash } from 'node:crypto';
-import { mkdtemp, rm, mkdir, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
 	createProjectSyncer,
 	isInIgnoredProjectDirectory,
+	SyncConflictError,
 	readAllProjectFiles,
 	shouldIgnoreProjectPath,
 } from '../src/project-sync.js';
-import { DraftConflictError } from '../src/api-client.js';
+import { ApiError, DraftConflictError } from '../src/api-client.js';
+import { resolveConflicts } from '../src/draft-files.js';
 import type { CloudContext } from '../src/cloud-context.js';
 import { readBases, writeBases, type DraftBase } from '../src/draft-bases.js';
 import { createFakeApiClient } from './helpers/fake-api-client.js';
@@ -238,14 +240,140 @@ describe('createProjectSyncer', () => {
 		]);
 		expect(syncer.paused()).toEqual(['templates/invoice/invoice.html']);
 
-		const next = await syncer.sync();
-		expect(next.changedPaths).toEqual(['tailwind.css']);
+		// The others go next time; the open conflict is reported again.
+		const next = await syncer.sync().catch((e: unknown) => e);
+		expect(next).toBeInstanceOf(SyncConflictError);
+		expect((next as SyncConflictError).conflicts.map((c) => c.path)).toEqual([
+			'templates/invoice/invoice.html',
+		]);
+		expect((next as SyncConflictError).outcome.changedPaths).toEqual(['tailwind.css']);
 		expect(draft.bodies[1]!.modified.map((e) => e.path)).toEqual(['tailwind.css']);
 		expect(draft.files.get('templates/invoice/invoice.html')!.toString()).toBe('<h1>theirs</h1>');
+		expect(syncer.paused()).toEqual(['templates/invoice/invoice.html']);
+	});
 
-		syncer.resume(['templates/invoice/invoice.html']);
+	it('reports an unresolved conflict again in a new syncer, until it is resolved', async () => {
+		// A file only the draft has, found by the reconciliation and left alone.
+		const { client } = setup({ 'partials/footer.html': '<footer/>' });
+		const first = await createProjectSyncer({ cwd: dir, client, ctx, homeDir: home })
+			.start()
+			.catch((e: unknown) => e);
+		expect((first as DraftConflictError).conflicts).toEqual([
+			{ path: 'partials/footer.html', remoteSha256: hex('<footer/>') },
+		]);
+
+		const later = createProjectSyncer({ cwd: dir, client, ctx, homeDir: home });
+		const again = await later.sync().catch((e: unknown) => e);
+		expect((again as DraftConflictError).conflicts).toEqual([
+			{ path: 'partials/footer.html', remoteSha256: hex('<footer/>') },
+		]);
+		expect(later.paused()).toEqual(['partials/footer.html']);
+
+		// A later process takes the cloud's file.
+		const open = await resolveConflicts(
+			ctx,
+			dir,
+			client,
+			[{ path: 'partials/footer.html', remoteSha256: hex('<footer/>'), choice: 'theirs' }],
+			home
+		);
+		expect(open).toEqual([]);
+		expect(await readFile(join(dir, 'partials', 'footer.html'), 'utf-8')).toBe('<footer/>');
+		const resolved = createProjectSyncer({ cwd: dir, client, ctx, homeDir: home });
+		expect(await resolved.sync()).toEqual({ changed: false, changedPaths: [] });
+		expect(resolved.paused()).toEqual([]);
+	});
+
+	it('reports a reconciliation conflict on the next sync after a failed one', async () => {
+		const { draft } = setup({ 'tailwind.css': 'body{color:blue}' });
+		let fail = true;
+		const failing = createFakeApiClient({
+			...draft.api,
+			patchFiles: async (...args) => {
+				if (fail) throw new ApiError('INTERNAL_ERROR', 500, 'boom');
+				return draft.api.patchFiles(...args);
+			},
+		});
+		const syncer = createProjectSyncer({ cwd: dir, client: failing, ctx, homeDir: home });
+
+		// The reconciliation pauses tailwind.css, then the upload of the rest fails.
+		await expect(syncer.start()).rejects.toMatchObject({ code: 'INTERNAL_ERROR' });
+		fail = false;
+
+		const err = await syncer.sync().catch((e: unknown) => e);
+		expect(err).toBeInstanceOf(SyncConflictError);
+		expect((err as SyncConflictError).conflicts).toEqual([
+			{ path: 'tailwind.css', remoteSha256: hex('body{color:blue}') },
+		]);
+		expect(draft.files.get('templates/invoice/invoice.html')!.toString()).toBe('<h1>v1</h1>');
+	});
+
+	it('sends the mock of a deleted template with its base: a changed mock conflicts', async () => {
+		const html = 'templates/invoice/invoice.html';
+		const mock = 'templates/invoice/invoice.json';
+		await writeFile(join(dir, mock), '{"a":1}');
+		const { draft, syncer } = setup();
+		await baseEverything(draft);
+		draft.files.set(mock, Buffer.from('{"a":2}')); // someone changed the mock
+		await rm(join(dir, html)); // the html only: the mock stays local
+
+		const err = await syncer.sync().catch((e: unknown) => e);
+
+		expect(draft.bodies[0]!.deleted).toEqual([
+			{ path: html, baseSha256: hex(`server ${html}`) },
+			{ path: mock, baseSha256: hex(`server ${mock}`) },
+		]);
+		expect((err as DraftConflictError).conflicts).toEqual([
+			{ path: mock, remoteSha256: hex('{"a":2}') },
+		]);
+		expect(draft.files.get(mock)!.toString()).toBe('{"a":2}');
+		expect(draft.files.has(html)).toBe(true);
+
+		// The mock is paused: the template's deletion waits for it.
+		await syncer.sync().catch(() => {});
+		expect(draft.bodies).toHaveLength(1);
+	});
+
+	it('removes the base of a mock deleted with its template', async () => {
+		const html = 'templates/invoice/invoice.html';
+		const mock = 'templates/invoice/invoice.json';
+		await writeFile(join(dir, mock), '{}');
+		const { draft, syncer } = setup();
+		await baseEverything(draft);
+		await rm(join(dir, 'templates', 'invoice'), { recursive: true });
+
+		const outcome = await syncer.sync();
+
+		expect(outcome.changedPaths.sort()).toEqual([html, mock]);
+		expect(draft.files.has(mock)).toBe(false);
+		expect(Object.keys((await readBases(dir, ctx.projectId, home))!)).toEqual(['tailwind.css']);
+	});
+
+	it('reports only the conflicts that did not settle when the retries run out', async () => {
+		const { draft } = setup();
+		await baseEverything(draft);
+		await writeFile(join(dir, 'tailwind.css'), 'body{color:red}');
+		await writeFile(join(dir, 'templates', 'invoice', 'invoice.html'), '<h1>v2</h1>');
+		await mkdir(join(dir, 'partials'));
+		await writeFile(join(dir, 'partials', 'a.html'), '<a/>');
+		// A draft that, each time, already holds one of the files sent: every
+		// conflict settles, one per round, until the retries run out.
+		const stubborn = createFakeApiClient({
+			...draft.api,
+			patchFiles: async (_s, _o, _p, body) => {
+				const [first] = [...body.added, ...body.modified];
+				throw new DraftConflictError('conflict', undefined, {
+					conflicts: [{ path: first!.path, remoteSha256: hex(first!.content) }],
+				});
+			},
+		});
+		const syncer = createProjectSyncer({ cwd: dir, client: stubborn, ctx, homeDir: home });
+
+		const err = await syncer.sync().catch((e: unknown) => e);
+
+		expect(err).not.toBeInstanceOf(DraftConflictError);
+		expect(err).toBeInstanceOf(ApiError);
 		expect(syncer.paused()).toEqual([]);
-		await expect(syncer.sync()).rejects.toBeInstanceOf(DraftConflictError);
 	});
 
 	it('drops a conflict whose remote hash equals the local file', async () => {

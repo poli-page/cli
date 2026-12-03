@@ -11,7 +11,7 @@ import {
 } from '../src/draft-files.js';
 import type { DraftFile } from '../src/api-client.js';
 import type { CloudContext } from '../src/cloud-context.js';
-import { readBases } from '../src/draft-bases.js';
+import { readBases, readPending } from '../src/draft-bases.js';
 import { errorToExitCode } from '../src/exit-codes.js';
 import { createProjectSyncer } from '../src/project-sync.js';
 import { createFakeApiClient } from './helpers/fake-api-client.js';
@@ -349,6 +349,60 @@ describe('draft reconciliation and resolution', () => {
 				)
 			).rejects.toThrow(/will not write/);
 			expect(await readBases(dir, PROJECT_ID, home)).toEqual({});
+		});
+
+		it('take theirs refuses a file changed locally since the conflict', async () => {
+			await writeFile(join(dir, path), '<h1>mine</h1>');
+			const { client } = useDraft({ [path]: '<h1>theirs</h1>' });
+			const [conflict] = await reconcileDraft(syncCtx, dir, client, home);
+			await writeFile(join(dir, path), '<h1>mine, edited after the prompt</h1>');
+
+			const theirs = [{ ...conflict!, choice: 'theirs' as const }];
+			expect(await resolveConflicts(syncCtx, dir, client, theirs, home)).toEqual([conflict]);
+
+			expect(await readFile(join(dir, path), 'utf-8')).toBe(
+				'<h1>mine, edited after the prompt</h1>'
+			);
+			expect(await readBases(dir, PROJECT_ID, home)).toEqual({});
+			expect((await readPending(dir, PROJECT_ID, home))!.map((p) => p.path)).toEqual([path]);
+		});
+
+		it('writes nothing for a folder with no entry, so the next sync reconciles', async () => {
+			await writeFile(join(dir, path), '<h1>mine</h1>');
+			const { client } = useDraft({ [path]: '<h1>theirs</h1>' });
+			const conflict = { path, remoteSha256: hex('<h1>theirs</h1>') };
+
+			const open = await resolveConflicts(
+				syncCtx,
+				dir,
+				client,
+				[{ ...conflict, choice: 'theirs' }],
+				home
+			);
+
+			expect(open).toEqual([conflict]);
+			expect(await readFile(join(dir, path), 'utf-8')).toBe('<h1>mine</h1>');
+			expect(await readBases(dir, PROJECT_ID, home)).toBeNull();
+		});
+
+		it('removes resolved conflicts from the pending ones', async () => {
+			await writeFile(join(dir, path), '<h1>mine</h1>');
+			const { client } = useDraft({
+				[path]: '<h1>theirs</h1>',
+				'partials/footer.html': '<footer/>',
+			});
+			const conflicts = await reconcileDraft(syncCtx, dir, client, home);
+			expect((await readPending(dir, PROJECT_ID, home))!.map((p) => p.path)).toEqual([
+				'partials/footer.html',
+				path,
+			]);
+
+			const mine = [{ ...conflicts[1]!, choice: 'mine' as const }];
+			await resolveConflicts(syncCtx, dir, client, mine, home);
+
+			expect((await readPending(dir, PROJECT_ID, home))!.map((p) => p.path)).toEqual([
+				'partials/footer.html',
+			]);
 		});
 
 		it('take theirs keeps cloud in the manifest', async () => {

@@ -7,6 +7,7 @@ import {
 	manifestProjection,
 	manifestsEquivalent,
 	readBases,
+	readPending,
 	updateBases,
 	writeBases,
 } from '../src/draft-bases.js';
@@ -144,6 +145,48 @@ describe('draft base store (~/.polipage/draft-bases.json)', () => {
 
 		await write({ version: 1, folders: [] });
 		expect(await readBases(folder, P1, fakeHome)).toBeNull();
+	});
+
+	it('keeps pending conflicts, optional and replaced by path', async () => {
+		await writeBases(folder, P1, {}, fakeHome);
+		expect(await readPending(folder, P1, fakeHome)).toEqual([]);
+		const stored = JSON.parse(await readFile(storePath(), 'utf-8'));
+		expect(Object.values(stored.folders)[0]).not.toHaveProperty('pending');
+
+		await writeBases(folder, P1, {}, fakeHome, [
+			{ path: 'b.html', remoteSha256: null, localSha256: H('b') },
+		]);
+		await updateBases(
+			folder,
+			P1,
+			{
+				addPending: [
+					{ path: 'a.html', remoteSha256: H('a') },
+					{ path: 'b.html', remoteSha256: H('c'), localSha256: null },
+				],
+			},
+			fakeHome
+		);
+		expect(await readPending(folder, P1, fakeHome)).toEqual([
+			{ path: 'a.html', remoteSha256: H('a') },
+			{ path: 'b.html', remoteSha256: H('c'), localSha256: null },
+		]);
+
+		await updateBases(folder, P1, { removePending: ['a.html'] }, fakeHome);
+		expect((await readPending(folder, P1, fakeHome))!.map((p) => p.path)).toEqual(['b.html']);
+		expect(await readPending(folder, P2, fakeHome)).toBeNull();
+	});
+
+	it('treats a malformed pending list as an absent entry', async () => {
+		const real = await (await import('node:fs/promises')).realpath(folder);
+		await mkdir(join(fakeHome, '.polipage'), { recursive: true });
+		const malformed = [{}, [{ path: 'a.html', remoteSha256: 'x' }], [{ remoteSha256: null }]];
+		for (const pending of malformed) {
+			const entry = { projectId: P1, files: {}, pending };
+			await writeFile(storePath(), JSON.stringify({ version: 1, folders: { [real]: entry } }));
+			expect(await readBases(folder, P1, fakeHome)).toBeNull();
+			expect(await readPending(folder, P1, fakeHome)).toBeNull();
+		}
 	});
 
 	it('keeps path keys such as __proto__ as plain data', async () => {

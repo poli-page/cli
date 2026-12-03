@@ -13,9 +13,22 @@ export interface DraftBase {
 	local: string;
 }
 
+/**
+ * A conflict the folder has not resolved yet: the sync leaves its path out
+ * and reports it again until it is resolved, in this process or a later
+ * one. `remoteSha256` is the draft's hash at conflict time (`null`: no such
+ * file); `localSha256` the local file's (`null`: no local file), when known.
+ */
+export interface PendingConflict {
+	path: string;
+	remoteSha256: string | null;
+	localSha256?: string | null;
+}
+
 interface FolderEntry {
 	projectId: string;
 	files: Record<string, DraftBase>;
+	pending: PendingConflict[];
 }
 
 type Folders = Record<string, FolderEntry>;
@@ -47,6 +60,38 @@ function parseFiles(raw: unknown): Record<string, DraftBase> | null {
 	return files;
 }
 
+function isHashOrNull(value: unknown): value is string | null {
+	return value === null || (typeof value === 'string' && HASH_RE.test(value));
+}
+
+/**
+ * Optional (`[]` when absent); one malformed item makes the whole list,
+ * and so the entry, invalid.
+ */
+function parsePending(raw: unknown): PendingConflict[] | null {
+	if (raw === undefined) return [];
+	if (!Array.isArray(raw)) return null;
+	const pending: PendingConflict[] = [];
+	for (const item of raw) {
+		if (
+			!isRecord(item) ||
+			typeof item.path !== 'string' ||
+			!isHashOrNull(item.remoteSha256) ||
+			!(item.localSha256 === undefined || isHashOrNull(item.localSha256))
+		) {
+			return null;
+		}
+		pending.push(copyPending(item as unknown as PendingConflict));
+	}
+	return pending;
+}
+
+function copyPending(p: PendingConflict): PendingConflict {
+	return p.localSha256 === undefined
+		? { path: p.path, remoteSha256: p.remoteSha256 }
+		: { path: p.path, remoteSha256: p.remoteSha256, localSha256: p.localSha256 };
+}
+
 /** A malformed file, version or entry is treated as absent: the next write replaces it. */
 async function readFolders(homeDir?: string): Promise<Folders> {
 	const folders: Folders = Object.create(null);
@@ -71,7 +116,8 @@ async function readFolders(homeDir?: string): Promise<Folders> {
 			continue;
 		}
 		const files = parseFiles(entry.files);
-		if (files) folders[folder] = { projectId: entry.projectId, files };
+		const pending = parsePending(entry.pending);
+		if (files && pending) folders[folder] = { projectId: entry.projectId, files, pending };
 	}
 	return folders;
 }
@@ -79,8 +125,9 @@ async function readFolders(homeDir?: string): Promise<Folders> {
 async function writeFolders(folders: Folders, homeDir?: string): Promise<void> {
 	const out: Record<string, unknown> = {};
 	for (const folder of Object.keys(folders)) {
+		const { projectId, files, pending } = folders[folder]!;
 		Object.defineProperty(out, folder, {
-			value: folders[folder],
+			value: pending.length > 0 ? { projectId, files, pending } : { projectId, files },
 			enumerable: true,
 			writable: true,
 			configurable: true,
@@ -114,27 +161,53 @@ export async function readBases(
 	return copyFiles(entry.files);
 }
 
-/** Records the bases of a folder, replacing any entry it had, whichever project. */
+/** The conflicts this folder has not resolved, or `null` when it has no entry for this project. */
+export async function readPending(
+	dir: string,
+	projectId: string,
+	homeDir?: string
+): Promise<PendingConflict[] | null> {
+	const folders = await readFolders(homeDir);
+	const entry = folders[await realpath(dir)];
+	if (!entry || entry.projectId !== projectId) return null;
+	return entry.pending.map(copyPending);
+}
+
+/**
+ * Records the bases (and unresolved conflicts) of a folder, replacing any
+ * entry it had, whichever project.
+ */
 export async function writeBases(
 	dir: string,
 	projectId: string,
 	files: Record<string, DraftBase>,
-	homeDir?: string
+	homeDir?: string,
+	pending: PendingConflict[] = []
 ): Promise<void> {
 	const folders = await readFolders(homeDir);
-	folders[await realpath(dir)] = { projectId, files: copyFiles(files) };
+	folders[await realpath(dir)] = {
+		projectId,
+		files: copyFiles(files),
+		pending: pending.map(copyPending),
+	};
 	await writeFolders(folders, homeDir);
 }
 
 /**
- * Sets and removes bases of an existing entry of the same project. Returns
- * `false` and writes nothing when the folder has none: a fresh folder is
- * recorded with `writeBases` once it has been reconciled.
+ * Sets and removes bases, and adds (replacing by path) or removes pending
+ * conflicts, of an existing entry of the same project. Returns `false` and
+ * writes nothing when the folder has none: a fresh folder is recorded with
+ * `writeBases` once it has been reconciled.
  */
 export async function updateBases(
 	dir: string,
 	projectId: string,
-	changes: { set?: Record<string, DraftBase>; remove?: string[] },
+	changes: {
+		set?: Record<string, DraftBase>;
+		remove?: string[];
+		addPending?: PendingConflict[];
+		removePending?: string[];
+	},
 	homeDir?: string
 ): Promise<boolean> {
 	const folders = await readFolders(homeDir);
@@ -148,7 +221,17 @@ export async function updateBases(
 		const { server, local } = set[path]!;
 		files[path] = { server, local };
 	}
-	folders[folder] = { projectId, files };
+	const replaced = new Set([
+		...(changes.removePending ?? []),
+		...(changes.addPending ?? []).map((p) => p.path),
+	]);
+	const pending = [
+		...entry.pending.filter((p) => !replaced.has(p.path)),
+		...(changes.addPending ?? []),
+	]
+		.map(copyPending)
+		.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+	folders[folder] = { projectId, files, pending };
 	await writeFolders(folders, homeDir);
 	return true;
 }
