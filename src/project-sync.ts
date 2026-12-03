@@ -387,10 +387,37 @@ export function createProjectSyncer(options: ProjectSyncerOptions): ProjectSynce
 			// `reconcileDraft` has just written them: gone means another process
 			// forgot them meanwhile. Never send without bases.
 			if (!bases) throw new Error('The draft bases of this folder could not be recorded.');
+		} else {
+			await refreshPending();
 		}
 		const pending = (await readPending(cwd, ctx.projectId, homeDir)) ?? [];
 		pausedPaths = new Set(pending.map((p) => p.path));
 		return { bases, pending };
+	}
+
+	/**
+	 * A pending path is never sent, so no 409 tells how it stands now: list
+	 * the draft (once, only when there are pending conflicts), settle the
+	 * ones that no longer are (same bytes, same manifest, gone on both
+	 * sides), and store the draft's current hash for the others, so the
+	 * conflict reported is the one a resolution will meet.
+	 */
+	async function refreshPending(): Promise<void> {
+		const stored = (await readPending(cwd, ctx.projectId, homeDir)) ?? [];
+		if (stored.length === 0) return;
+		const listing = await client.listDraftFiles(ctx.session, ctx.orgId, ctx.projectId);
+		const remote = new Map(listing.map((f) => [f.path, f.sha256]));
+		const current = stored.map((p) => ({ ...p, remoteSha256: remote.get(p.path) ?? null }));
+		const local = await readSyncableFiles(cwd);
+		const left = new Set(
+			(await settleConflicts(ctx, cwd, client, current, local, homeDir)).map((c) => c.path)
+		);
+		const moved = current.filter(
+			(p, i) => left.has(p.path) && p.remoteSha256 !== stored[i]!.remoteSha256
+		);
+		if (moved.length > 0) {
+			await updateBases(cwd, ctx.projectId, { addPending: moved }, homeDir);
+		}
 	}
 
 	/** One request: what changed since `bases`, minus paused paths. */
@@ -417,20 +444,21 @@ export function createProjectSyncer(options: ProjectSyncerOptions): ProjectSynce
 			if (local.hashes.has(path) || nonPortable.has(path) || pausedPaths.has(path)) continue;
 			deletions.set(path, bases[path]!.server);
 		}
-		// Deleting a template deletes its mock in the draft too: the mock
-		// goes with its own base, so a mock someone else changed is a
-		// conflict, not a silent loss; a paused mock holds the template back.
+		// Deleting a template deletes its mock in the draft too, so the pair
+		// goes together: the mock with its own base (a mock someone else
+		// changed is a conflict, not a silent loss), or `null` when this
+		// folder never had one (a no-op on a draft without it). The
+		// template's deletion waits while its mock is still on disk (deleting
+		// it would drop the mock from the draft, only for the next sync to
+		// upload it again) or paused.
 		for (const path of [...deletions.keys()]) {
 			const mock = mockOfTemplate(path);
 			if (!mock || deletions.has(mock)) continue;
-			if (pausedPaths.has(mock) || nonPortable.has(mock)) {
+			if (local.hashes.has(mock) || nonPortable.has(mock) || pausedPaths.has(mock)) {
 				deletions.delete(path);
 				continue;
 			}
-			deletions.set(mock, bases[mock]?.server ?? null);
-			body.added = body.added.filter((e) => e.path !== mock);
-			body.modified = body.modified.filter((e) => e.path !== mock);
-			sentHashes.delete(mock);
+			deletions.set(mock, null);
 		}
 		body.deleted = [...deletions]
 			.map(([path, baseSha256]) => ({ path, baseSha256 }))

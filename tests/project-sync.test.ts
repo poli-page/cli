@@ -13,7 +13,7 @@ import {
 import { ApiError, DraftConflictError } from '../src/api-client.js';
 import { resolveConflicts } from '../src/draft-files.js';
 import type { CloudContext } from '../src/cloud-context.js';
-import { readBases, writeBases, type DraftBase } from '../src/draft-bases.js';
+import { readBases, readPending, writeBases, type DraftBase } from '../src/draft-bases.js';
 import { createFakeApiClient } from './helpers/fake-api-client.js';
 import { createFakeDraft, type FakeDraft } from './helpers/fake-draft.js';
 
@@ -308,14 +308,15 @@ describe('createProjectSyncer', () => {
 		expect(draft.files.get('templates/invoice/invoice.html')!.toString()).toBe('<h1>v1</h1>');
 	});
 
-	it('sends the mock of a deleted template with its base: a changed mock conflicts', async () => {
+	it('deletes a template and its mock with their bases: a changed mock conflicts', async () => {
 		const html = 'templates/invoice/invoice.html';
 		const mock = 'templates/invoice/invoice.json';
 		await writeFile(join(dir, mock), '{"a":1}');
 		const { draft, syncer } = setup();
 		await baseEverything(draft);
 		draft.files.set(mock, Buffer.from('{"a":2}')); // someone changed the mock
-		await rm(join(dir, html)); // the html only: the mock stays local
+		await rm(join(dir, html));
+		await rm(join(dir, mock));
 
 		const err = await syncer.sync().catch((e: unknown) => e);
 
@@ -332,6 +333,82 @@ describe('createProjectSyncer', () => {
 		// The mock is paused: the template's deletion waits for it.
 		await syncer.sync().catch(() => {});
 		expect(draft.bodies).toHaveLength(1);
+	});
+
+	it('holds back the deletion of a template whose mock is still on disk', async () => {
+		const html = 'templates/invoice/invoice.html';
+		const mock = 'templates/invoice/invoice.json';
+		await writeFile(join(dir, mock), '{}');
+		const { draft, syncer } = setup();
+		await baseEverything(draft);
+		await rm(join(dir, html));
+
+		expect(await syncer.sync()).toEqual({ changed: false, changedPaths: [] });
+		expect(draft.bodies).toHaveLength(0);
+		expect(draft.files.has(html)).toBe(true);
+		expect(draft.files.has(mock)).toBe(true);
+
+		// Once the mock goes too, the pair is deleted together.
+		await rm(join(dir, mock));
+		expect((await syncer.sync()).changedPaths.sort()).toEqual([html, mock]);
+		expect(draft.files.has(html)).toBe(false);
+	});
+
+	it('sends a null base for the mock of a template that never had one', async () => {
+		const html = 'templates/invoice/invoice.html';
+		const { draft, syncer } = setup();
+		await baseEverything(draft);
+		await rm(join(dir, html));
+
+		await syncer.sync();
+
+		expect(draft.bodies[0]!.deleted).toEqual([
+			{ path: html, baseSha256: hex(`server ${html}`) },
+			{ path: 'templates/invoice/invoice.json', baseSha256: null },
+		]);
+	});
+
+	it('clears a pending conflict once the file is gone on both sides', async () => {
+		const { draft, client } = setup({ 'partials/footer.html': '<footer/>' });
+		await createProjectSyncer({ cwd: dir, client, ctx, homeDir: home })
+			.start()
+			.catch(() => {});
+		draft.files.delete('partials/footer.html');
+
+		const later = createProjectSyncer({ cwd: dir, client, ctx, homeDir: home });
+		expect(await later.sync()).toEqual({ changed: false, changedPaths: [] });
+		expect(later.paused()).toEqual([]);
+		expect(await readPending(dir, ctx.projectId, home)).toEqual([]);
+	});
+
+	it('reports a pending conflict with the hash the draft has now', async () => {
+		const { draft, client } = setup({ 'partials/footer.html': '<footer/>' });
+		await createProjectSyncer({ cwd: dir, client, ctx, homeDir: home })
+			.start()
+			.catch(() => {});
+		draft.files.set('partials/footer.html', Buffer.from('<footer>v2</footer>'));
+
+		const err = await createProjectSyncer({ cwd: dir, client, ctx, homeDir: home })
+			.sync()
+			.catch((e: unknown) => e);
+		const [conflict] = (err as SyncConflictError).conflicts;
+		expect(conflict).toEqual({
+			path: 'partials/footer.html',
+			remoteSha256: hex('<footer>v2</footer>'),
+		});
+
+		// Taking the cloud's with the reported hash succeeds at once.
+		const open = await resolveConflicts(
+			ctx,
+			dir,
+			client,
+			[{ ...conflict!, choice: 'theirs' }],
+			home
+		);
+		expect(open).toEqual([]);
+		expect(await readFile(join(dir, 'partials', 'footer.html'), 'utf-8')).toBe(
+			'<footer>v2</footer>'
+		);
 	});
 
 	it('removes the base of a mock deleted with its template', async () => {
