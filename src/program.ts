@@ -8,7 +8,7 @@ import { registerLinkCommands } from './commands/link.js';
 import { registerPublishCommand } from './commands/publish.js';
 import { registerEnvCommands } from './commands/env.js';
 import { registerDocumentsCommands } from './commands/documents/index.js';
-import { registerDevCommand } from './commands/dev.js';
+import { registerDevCommand, registerRemovedWatchCommand } from './commands/dev.js';
 import { registerCloneCommand } from './commands/clone.js';
 import { registerSyncCommand } from './commands/sync.js';
 import { readCredentials } from './credentials.js';
@@ -70,6 +70,7 @@ export function createProgram() {
 	registerEnvCommands(program);
 	registerDocumentsCommands(program);
 	registerDevCommand(program);
+	registerRemovedWatchCommand(program);
 	registerSyncCommand(program);
 
 	return program;

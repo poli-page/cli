@@ -10,7 +10,7 @@
  * These tests pin the new shape so the bug cannot silently come back.
  */
 
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { createProgram } from '../src/program.js';
 import { createApiClient } from '../src/api-client.js';
 
@@ -165,10 +165,29 @@ describe('cli program shape: link', () => {
 
 // `poli dev --no-preview` is the sync loop `poli watch` was: one loop, one command.
 describe('cli program shape: dev replaces watch', () => {
-	it('has no `watch` command', () => {
-		expect(createProgram().commands.map((c) => c.name())).not.toContain('watch');
+	it('lists no `watch` command', () => {
 		expect(createProgram().helpInformation()).not.toMatch(/^ {2}watch\b/m);
 	});
+
+	it.each(['watch', 'watch --debounce 100 extra'])(
+		'`poli %s` exits 2 and names the replacement',
+		async (line) => {
+			const argv = line.split(' ');
+			const saved = process.exitCode;
+			const errors: string[] = [];
+			const spy = vi.spyOn(console, 'error').mockImplementation((m: unknown = '') => {
+				errors.push(String(m));
+			});
+			try {
+				await createProgram().parseAsync(argv, { from: 'user' });
+				expect(process.exitCode).toBe(2);
+				expect(errors.join('\n')).toContain('poli watch was removed: use poli dev --no-preview');
+			} finally {
+				spy.mockRestore();
+				process.exitCode = saved;
+			}
+		}
+	);
 
 	it('has `dev --no-preview`', () => {
 		const cmd = findCommand('dev');

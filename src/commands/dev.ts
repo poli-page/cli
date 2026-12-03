@@ -23,7 +23,7 @@ import {
 	type TemplateEntry,
 } from '../project-loader.js';
 import type { PoliPageManifest } from '../manifest.js';
-import { errorToExitCode, UsageError } from '../exit-codes.js';
+import { errorToExitCode, ExitCode, UsageError } from '../exit-codes.js';
 import { oneLine } from '../output.js';
 import {
 	startDevServer,
@@ -898,6 +898,22 @@ export function checkNoPreviewFlags(
 	throw new UsageError(
 		`--no-preview starts no preview: ${named.join(', ')} only configure${named.length === 1 ? 's' : ''} one. Drop ${named.length === 1 ? 'it' : 'them'}, or drop --no-preview.`
 	);
+}
+
+/**
+ * `poli watch` was removed, not aliased: `poli dev --no-preview` is its
+ * loop. Hidden from the help, it only says so and exits 2, whatever it is
+ * given, so a script written for 0.11 fails with the replacement named.
+ */
+export function registerRemovedWatchCommand(program: Command): void {
+	program
+		.command('watch', { hidden: true })
+		.allowUnknownOption()
+		.allowExcessArguments()
+		.action(() => {
+			console.error('poli watch was removed: use poli dev --no-preview');
+			process.exitCode = ExitCode.INVALID_USAGE;
+		});
 }
 
 export function registerDevCommand(program: Command): void {
