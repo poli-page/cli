@@ -12,6 +12,7 @@ import {
 	isImageFolderPath,
 	projectFileEncoding,
 	toProjectFileEntries,
+	toProjectFileEntry,
 } from './project-files.js';
 import { computeDelta, hashContent, syncWithRetry } from './sync-engine.js';
 
@@ -301,7 +302,7 @@ export function createProjectSyncer(options: ProjectSyncerOptions): ProjectSynce
 			const files = await readAllProjectFiles(options.cwd);
 			const next = new Map<string, string>();
 			for (const [path, content] of files) {
-				next.set(path, hashContent(content));
+				next.set(path, hashContent(toProjectFileEntry(path, content)));
 			}
 			hashes = next;
 			return hashes.size;
@@ -330,7 +331,7 @@ export function createProjectSyncer(options: ProjectSyncerOptions): ProjectSynce
 			const newFiles = await readAllProjectFiles(options.cwd);
 			const newHashes = new Map<string, string>();
 			for (const [path, content] of newFiles) {
-				newHashes.set(path, hashContent(content));
+				newHashes.set(path, hashContent(toProjectFileEntry(path, content)));
 			}
 			const modified = toProjectFileEntries(newFiles);
 

@@ -7,8 +7,13 @@ import {
 } from './api-client.js';
 import { toProjectFileEntry } from './project-files.js';
 
-export function hashContent(content: string | Buffer): string {
-	return createHash('sha256').update(content).digest('hex');
+/** SHA-256 of the file's bytes: a `base64` entry is decoded first, so the hash matches the server's. */
+export function hashContent(entry: Pick<ProjectFileEntry, 'encoding' | 'content'>): string {
+	const bytes =
+		entry.encoding === 'base64'
+			? Buffer.from(entry.content, 'base64')
+			: Buffer.from(entry.content, 'utf8');
+	return createHash('sha256').update(bytes).digest('hex');
 }
 
 export interface ComputeDeltaResult {
@@ -79,13 +84,14 @@ export function computeDelta(
 	const newHashes = new Map<string, string>();
 
 	for (const [path, content] of newFiles) {
-		const newHash = hashContent(content);
+		const entry = toProjectFileEntry(path, content);
+		const newHash = hashContent(entry);
 		newHashes.set(path, newHash);
 		const oldHash = oldHashes.get(path);
 		if (oldHash === undefined) {
-			added.push(toProjectFileEntry(path, content));
+			added.push(entry);
 		} else if (oldHash !== newHash) {
-			modified.push(toProjectFileEntry(path, content));
+			modified.push(entry);
 		}
 	}
 

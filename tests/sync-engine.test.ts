@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
+import { createHash } from 'node:crypto';
 import { computeDelta, hashContent, syncWithRetry } from '../src/sync-engine.js';
 import {
 	OrgMigratingError,
@@ -7,19 +8,30 @@ import {
 	type PatchFilesResult,
 } from '../src/api-client.js';
 
+const utf8 = (content: string) => ({ encoding: 'utf8' as const, content });
+
 describe('hashContent', () => {
 	it('returns a hex sha256 digest of the content', () => {
-		const a = hashContent('hello');
-		const b = hashContent('hello');
-		const c = hashContent('hello!');
+		const a = hashContent(utf8('hello'));
+		const b = hashContent(utf8('hello'));
+		const c = hashContent(utf8('hello!'));
 		expect(a).toBe(b);
 		expect(a).not.toBe(c);
 		expect(a).toMatch(/^[0-9a-f]{64}$/);
 	});
 
-	it('hashes binary content via Buffer input', () => {
-		const buf = Buffer.from([0xff, 0xd8, 0xff]);
-		expect(hashContent(buf)).toMatch(/^[0-9a-f]{64}$/);
+	it('hashes an asset by its bytes', () => {
+		const bytes = Buffer.from([0xff, 0xd8, 0xff, 0x00, 0x10]);
+		const expected = createHash('sha256').update(bytes).digest('hex');
+		expect(hashContent({ encoding: 'base64', content: bytes.toString('base64') })).toBe(expected);
+		expect(hashContent({ encoding: 'base64', content: bytes.toString('base64') })).not.toBe(
+			hashContent(utf8(bytes.toString('base64')))
+		);
+	});
+
+	it('hashes a text file by its UTF-8 bytes', () => {
+		const expected = createHash('sha256').update(Buffer.from('caf\u00e9', 'utf8')).digest('hex');
+		expect(hashContent(utf8('caf\u00e9'))).toBe(expected);
 	});
 });
 
@@ -44,7 +56,7 @@ describe('computeDelta', () => {
 	});
 
 	it('classifies a content change as `modified`, not `added`', () => {
-		const oldHashes = new Map([['templates/inv.html', hashContent('<h1>old</h1>')]]);
+		const oldHashes = new Map([['templates/inv.html', hashContent(utf8('<h1>old</h1>'))]]);
 		const newFiles = new Map([['templates/inv.html', '<h1>new</h1>']]);
 
 		const delta = computeDelta(oldHashes, newFiles);
@@ -57,7 +69,7 @@ describe('computeDelta', () => {
 	});
 
 	it('tags each added or modified entry with its encoding', () => {
-		const oldHashes = new Map([['assets/images/logo.png', hashContent('b2xk')]]);
+		const oldHashes = new Map([['assets/images/logo.png', hashContent({ encoding: 'base64', content: 'b2xk' })]]);
 		const newFiles = new Map([
 			['assets/images/logo.png', 'bmV3'],
 			['assets/fonts/inter.woff2', 'd09GMg=='],
@@ -76,7 +88,7 @@ describe('computeDelta', () => {
 	});
 
 	it('classifies a missing file as `deleted`', () => {
-		const oldHashes = new Map([['templates/old.html', hashContent('<h1>old</h1>')]]);
+		const oldHashes = new Map([['templates/old.html', hashContent(utf8('<h1>old</h1>'))]]);
 		const newFiles = new Map<string, string>();
 
 		const delta = computeDelta(oldHashes, newFiles);
@@ -87,7 +99,7 @@ describe('computeDelta', () => {
 
 	it('omits unchanged files from all three lists', () => {
 		const content = '<h1>same</h1>';
-		const oldHashes = new Map([['templates/inv.html', hashContent(content)]]);
+		const oldHashes = new Map([['templates/inv.html', hashContent(utf8(content))]]);
 		const newFiles = new Map([['templates/inv.html', content]]);
 
 		const delta = computeDelta(oldHashes, newFiles);
@@ -95,14 +107,14 @@ describe('computeDelta', () => {
 		expect(delta.added).toHaveLength(0);
 		expect(delta.modified).toHaveLength(0);
 		expect(delta.deleted).toHaveLength(0);
-		expect(delta.newHashes.get('templates/inv.html')).toBe(hashContent(content));
+		expect(delta.newHashes.get('templates/inv.html')).toBe(hashContent(utf8(content)));
 	});
 
 	it('handles a mixed delta (added + modified + deleted + unchanged)', () => {
 		const oldHashes = new Map([
-			['kept.html', hashContent('same')],
-			['changed.html', hashContent('old')],
-			['removed.html', hashContent('gone')],
+			['kept.html', hashContent(utf8('same'))],
+			['changed.html', hashContent(utf8('old'))],
+			['removed.html', hashContent(utf8('gone'))],
 		]);
 		const newFiles = new Map([
 			['kept.html', 'same'],
@@ -121,13 +133,13 @@ describe('computeDelta', () => {
 	});
 
 	it('returns a fresh newHashes map (does not mutate oldHashes)', () => {
-		const oldHashes = new Map([['x', hashContent('a')]]);
+		const oldHashes = new Map([['x', hashContent(utf8('a'))]]);
 		const newFiles = new Map([['x', 'b']]);
 
 		const delta = computeDelta(oldHashes, newFiles);
 
-		expect(oldHashes.get('x')).toBe(hashContent('a'));
-		expect(delta.newHashes.get('x')).toBe(hashContent('b'));
+		expect(oldHashes.get('x')).toBe(hashContent(utf8('a')));
+		expect(delta.newHashes.get('x')).toBe(hashContent(utf8('b')));
 		expect(delta.newHashes).not.toBe(oldHashes);
 	});
 });
