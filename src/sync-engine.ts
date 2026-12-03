@@ -5,7 +5,7 @@ import {
 	type ProjectFileEntry,
 	type PatchFilesResult,
 } from './api-client.js';
-import { toProjectFileEntry } from './project-files.js';
+import { ExitCode } from './exit-codes.js';
 
 /** SHA-256 of the file's bytes: a `base64` entry is decoded first, so the hash matches the server's. */
 export function hashContent(entry: Pick<ProjectFileEntry, 'encoding' | 'content'>): string {
@@ -16,20 +16,25 @@ export function hashContent(entry: Pick<ProjectFileEntry, 'encoding' | 'content'
 	return createHash('sha256').update(bytes).digest('hex');
 }
 
-export interface ComputeDeltaResult {
-	added: ProjectFileEntry[];
-	modified: ProjectFileEntry[];
-	deleted: string[];
-	newHashes: Map<string, string>;
-}
-
 const NETWORK_BACKOFF_SCHEDULE_MS = [1000, 2000, 4000, 8000, 16000, 30000];
 const MIGRATING_RETRY_DELAY_MS = 5000;
 
 export interface SyncWithRetryOptions {
 	syncFn: () => Promise<PatchFilesResult>;
-	sleepFn?: (ms: number) => Promise<void>;
+	/** Resolves after `ms`, or early once `signal` aborts. */
+	sleepFn?: (ms: number, signal?: AbortSignal) => Promise<void>;
 	signal?: AbortSignal;
+	/**
+	 * Attempts that may fail on the network before the sync gives up with a
+	 * `NetworkUnreachableError` (exit 3). Absent: it retries until it gets
+	 * through or `signal` aborts, as `poli dev` does.
+	 */
+	maxNetworkAttempts?: number;
+}
+
+/** The API could not be reached within the attempts allowed. Exits 3. */
+export class NetworkUnreachableError extends Error {
+	readonly exitCode = ExitCode.NETWORK_OR_API_ERROR;
 }
 
 export async function syncWithRetry(
@@ -65,41 +70,30 @@ export async function syncWithRetry(
 					Math.min(networkAttempt, NETWORK_BACKOFF_SCHEDULE_MS.length - 1)
 				];
 			networkAttempt += 1;
-			await sleep(delay);
+			if (
+				options.maxNetworkAttempts !== undefined &&
+				networkAttempt >= options.maxNetworkAttempts
+			) {
+				throw new NetworkUnreachableError(
+					`Could not reach the Poli Page API after ${networkAttempt} attempts: ${
+						err instanceof Error ? err.message : String(err)
+					}`,
+					{ cause: err }
+				);
+			}
+			await sleep(delay, options.signal);
 		}
 	}
 }
 
-function defaultSleep(ms: number): Promise<void> {
-	return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-export function computeDelta(
-	oldHashes: Map<string, string>,
-	newFiles: Map<string, string>
-): ComputeDeltaResult {
-	const added: ProjectFileEntry[] = [];
-	const modified: ProjectFileEntry[] = [];
-	const deleted: string[] = [];
-	const newHashes = new Map<string, string>();
-
-	for (const [path, content] of newFiles) {
-		const entry = toProjectFileEntry(path, content);
-		const newHash = hashContent(entry);
-		newHashes.set(path, newHash);
-		const oldHash = oldHashes.get(path);
-		if (oldHash === undefined) {
-			added.push(entry);
-		} else if (oldHash !== newHash) {
-			modified.push(entry);
-		}
-	}
-
-	for (const path of oldHashes.keys()) {
-		if (!newFiles.has(path)) {
-			deleted.push(path);
-		}
-	}
-
-	return { added, modified, deleted, newHashes };
+function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
+	return new Promise((resolve) => {
+		const done = () => {
+			clearTimeout(timer);
+			signal?.removeEventListener('abort', done);
+			resolve();
+		};
+		const timer = setTimeout(done, ms);
+		signal?.addEventListener('abort', done, { once: true });
+	});
 }

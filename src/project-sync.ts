@@ -278,6 +278,12 @@ export interface ProjectSyncerOptions {
 	client: ApiClient;
 	ctx: CloudContext;
 	signal?: AbortSignal;
+	/**
+	 * Network failures one sync request may meet before the sync gives up
+	 * (`syncWithRetry`'s `maxNetworkAttempts`). Absent: it retries until it
+	 * gets through or `signal` aborts.
+	 */
+	maxNetworkAttempts?: number;
 	/** Where the base store lives (`~/.polipage`); tests point it elsewhere. */
 	homeDir?: string;
 	/**
@@ -507,6 +513,7 @@ export function createProjectSyncer(options: ProjectSyncerOptions): ProjectSynce
 		const result = await syncWithRetry({
 			syncFn: () => client.patchFiles(ctx.session, ctx.orgId, ctx.projectId, body),
 			signal: options.signal,
+			maxNetworkAttempts: options.maxNetworkAttempts,
 		});
 
 		const deleted = body.deleted.map((d) => (typeof d === 'string' ? d : d.path));

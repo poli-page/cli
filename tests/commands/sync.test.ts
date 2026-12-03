@@ -277,4 +277,71 @@ describe('poli sync', () => {
 		expect(await readFile(join(dir, INVOICE), 'utf-8')).toBe(expected);
 		expect(await readPending(dir, PROJECT_ID, home)).toEqual([]);
 	});
+
+	describe('when the API cannot be reached', () => {
+		/** Real `setImmediate`: only `setTimeout` is faked, so file I/O still runs. */
+		async function until(condition: () => boolean): Promise<void> {
+			while (!condition()) await new Promise((resolve) => setImmediate(resolve));
+		}
+
+		let patches: number;
+
+		beforeEach(async () => {
+			await sync();
+			await writeFile(join(dir, INVOICE), '<h1>v2</h1>');
+			patches = 0;
+			client = createFakeApiClient({
+				getOrganizations: client.getOrganizations,
+				listProjects: client.listProjects,
+				listDraftFiles: client.listDraftFiles,
+				patchFiles: async () => {
+					patches++;
+					throw new TypeError('fetch failed');
+				},
+			});
+			vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+		});
+
+		afterEach(() => {
+			vi.useRealTimers();
+		});
+
+		it('gives up after 5 attempts (15 s of backoff) and exits 3', async () => {
+			const { err } = captureOutput();
+			const run = runSync({ json: true }, { cwd: dir, apiClient: client, homeDir: home });
+
+			for (const [delay, attempt] of [
+				[1000, 1],
+				[2000, 2],
+				[4000, 3],
+				[8000, 4],
+			] as const) {
+				await until(() => patches === attempt);
+				await vi.advanceTimersByTimeAsync(delay);
+			}
+			await run;
+
+			expect(patches).toBe(5);
+			expect(process.exitCode).toBe(3);
+			expect(err.join('\n')).toMatch(/could not reach the Poli Page API after 5 attempts/i);
+		});
+
+		it('an abort during the backoff stops at once, sending nothing more', async () => {
+			const controller = new AbortController();
+			const run = executeSync({
+				cwd: dir,
+				keepMine: [],
+				takeTheirs: [],
+				apiClient: client,
+				homeDir: home,
+				signal: controller.signal,
+			}).catch((e: unknown) => e);
+			await until(() => patches === 1);
+
+			controller.abort();
+
+			expect(((await run) as Error).message).toMatch(/abort/i);
+			expect(patches).toBe(1);
+		});
+	});
 });

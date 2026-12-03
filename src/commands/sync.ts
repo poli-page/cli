@@ -25,7 +25,16 @@ export interface SyncOptions {
 	homeDir?: string;
 	/** Asks before the first sync of an unconfirmed folder; absent, such a folder is refused. */
 	confirmLink?: (target: LinkTarget) => Promise<boolean>;
+	/** Stops the sync between requests and during a network backoff (SIGINT, SIGTERM). */
+	signal?: AbortSignal;
 }
+
+/**
+ * Network attempts per sync request: 1 + 2 + 4 + 8 = 15 s of backoff, then
+ * `poli sync` exits 3, so a script or a CI job does not hang on a network
+ * that is down.
+ */
+export const SYNC_MAX_NETWORK_ATTEMPTS = 5;
 
 export interface SyncResult {
 	/** Files sent to the draft (added, modified or deleted). */
@@ -81,7 +90,14 @@ export async function executeSync(options: SyncOptions): Promise<SyncResult> {
 		homeDir,
 		confirmLink: options.confirmLink,
 	});
-	const syncer = createProjectSyncer({ cwd, client, ctx, homeDir });
+	const syncer = createProjectSyncer({
+		cwd,
+		client,
+		ctx,
+		homeDir,
+		signal: options.signal,
+		maxNetworkAttempts: SYNC_MAX_NETWORK_ATTEMPTS,
+	});
 
 	const synced = new Set<string>();
 	/** One sync: what it sent, and the conflicts it leaves open (none when it went through). */
@@ -229,9 +245,30 @@ export function registerSyncCommand(program: Command) {
 		.option('--json', 'Print the result as JSON, even in a TTY')
 		.action(async (opts: SyncCommandOptions) => {
 			const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY);
-			await runSync(opts, {
-				cwd: process.cwd(),
-				confirmLink: interactive ? confirmLinkPrompt : undefined,
-			});
+			// Ctrl-C or a TERM stops the sync between requests and cuts a
+			// network backoff short; a second one exits at once. Either way the
+			// exit code is the shell's for that signal.
+			const controller = new AbortController();
+			let signalExitCode: number | undefined;
+			const stopOn = (code: number) => () => {
+				if (controller.signal.aborted) process.exit(code);
+				signalExitCode = code;
+				controller.abort();
+			};
+			const onInt = stopOn(130);
+			const onTerm = stopOn(143);
+			process.on('SIGINT', onInt);
+			process.on('SIGTERM', onTerm);
+			try {
+				await runSync(opts, {
+					cwd: process.cwd(),
+					confirmLink: interactive ? confirmLinkPrompt : undefined,
+					signal: controller.signal,
+				});
+			} finally {
+				process.removeListener('SIGINT', onInt);
+				process.removeListener('SIGTERM', onTerm);
+			}
+			if (signalExitCode !== undefined) process.exitCode = signalExitCode;
 		});
 }
