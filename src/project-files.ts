@@ -63,6 +63,27 @@ export function isAcceptedProjectPath(path: string): boolean {
 	return false;
 }
 
+// Names Windows reserves for devices, whatever the extension after them.
+const RESERVED_NAME_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+
+/**
+ * A path every OS can write as given: no leading `/`, no backslash, no `:`, no
+ * empty, `.` or `..` segment, no segment ending in `.` or a space (Windows
+ * drops those), no Windows device name (`con`, `nul`, `com1`...) before the
+ * first dot of a segment. Server-supplied paths must pass it before a write.
+ */
+export function isPortableProjectPath(path: string): boolean {
+	if (path === '' || path.startsWith('/') || path.includes('\\') || path.includes(':')) {
+		return false;
+	}
+	return path.split('/').every((segment) => {
+		if (segment === '' || segment === '.' || segment === '..') return false;
+		if (segment.endsWith('.') || segment.endsWith(' ')) return false;
+		const dot = segment.indexOf('.');
+		return !RESERVED_NAME_RE.test(dot === -1 ? segment : segment.slice(0, dot));
+	});
+}
+
 /**
  * Everything under `assets/` (images, icons, fonts) is binary and travels as
  * base64; the rest of the accepted set is text and travels as utf8.

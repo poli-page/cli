@@ -117,3 +117,24 @@ describe('cli program shape — init', () => {
 		expect(cmd.helpInformation()).toContain('getting-started');
 	});
 });
+
+describe('cli program shape: clone', () => {
+	const cmd = findCommand('clone');
+
+	it('takes <target> and an optional [dir]', () => {
+		const args = (
+			cmd as unknown as {
+				registeredArguments: { name(): string; required: boolean }[];
+			}
+		).registeredArguments;
+		expect(args.map((a) => [a.name(), a.required])).toEqual([
+			['target', true],
+			['dir', false],
+		]);
+		expect(cmd.usage()).toContain('<target> [dir]');
+	});
+
+	it('exposes --json', () => {
+		expect(cmd.options.map((o) => o.flags)).toContain('--json');
+	});
+});
