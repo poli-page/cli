@@ -291,6 +291,12 @@ export interface ProjectSyncerOptions {
 	 * could write: it is neither sent nor deleted. Defaults to a warning.
 	 */
 	onNonPortable?: (path: string) => void;
+	/**
+	 * Called once per template and syncer whose html file was deleted here
+	 * while its mock is still on disk: the deletion waits for the mock (the
+	 * draft deletes both together). Defaults to a warning.
+	 */
+	onHeldBack?: (path: string, mock: string) => void;
 }
 
 /**
@@ -432,6 +438,14 @@ export function createProjectSyncer(options: ProjectSyncerOptions): ProjectSynce
 	const { cwd, client, ctx, homeDir } = options;
 	let pausedPaths = new Set<string>();
 	const namedNonPortable = new Set<string>();
+	const namedHeldBack = new Set<string>();
+	const onHeldBack =
+		options.onHeldBack ??
+		((path: string, mock: string) =>
+			console.warn(
+				`⚠ ${oneLine(path)} stays in the draft while ${oneLine(mock)} exists; ` +
+					'delete both to remove the template.'
+			));
 	const onNonPortable =
 		options.onNonPortable ??
 		((path: string) =>
@@ -522,7 +536,16 @@ export function createProjectSyncer(options: ProjectSyncerOptions): ProjectSynce
 		for (const path of [...deletions.keys()]) {
 			const mock = mockOfTemplate(path);
 			if (!mock || deletions.has(mock)) continue;
-			if (local.hashes.has(mock) || nonPortable.has(mock) || pausedPaths.has(mock)) {
+			if (local.hashes.has(mock) || nonPortable.has(mock)) {
+				deletions.delete(path);
+				if (!namedHeldBack.has(path)) {
+					namedHeldBack.add(path);
+					onHeldBack(path, mock);
+				}
+				continue;
+			}
+			if (pausedPaths.has(mock)) {
+				// Reported as a conflict already.
 				deletions.delete(path);
 				continue;
 			}

@@ -368,6 +368,31 @@ describe('createProjectSyncer', () => {
 		expect(draft.files.has(html)).toBe(false);
 	});
 
+	it('names a held-back template deletion once', async () => {
+		const html = 'templates/invoice/invoice.html';
+		const mock = 'templates/invoice/invoice.json';
+		await writeFile(join(dir, mock), '{}');
+		const draft = createFakeDraft();
+		vi.stubGlobal('fetch', draft.fetch);
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		const syncer = createProjectSyncer({
+			cwd: dir,
+			client: createFakeApiClient(draft.api),
+			ctx,
+			homeDir: home,
+		});
+		await baseEverything(draft);
+		await rm(join(dir, html));
+
+		await syncer.sync();
+		await syncer.sync();
+
+		expect(warn.mock.calls.map(([m]) => String(m))).toEqual([
+			`⚠ ${html} stays in the draft while ${mock} exists; delete both to remove the template.`,
+		]);
+		warn.mockRestore();
+	});
+
 	it('sends a null base for the mock of a template that never had one', async () => {
 		const html = 'templates/invoice/invoice.html';
 		const { draft, syncer } = setup();
