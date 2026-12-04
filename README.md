@@ -605,6 +605,40 @@ poli documents preview doc_abc123 --no-open
 poli documents preview doc_abc123 -o ./preview.html
 ```
 
+#### `poli documents proof <id>`
+
+Fetches the integrity proof of a document (free, no quota cost): its state, generation date, pages, size, the SHA-256 of the PDF, the hash of the data it was rendered from, the hash of the published project files it was rendered with, and the engine version. A hash that was not recorded prints `(not recorded)`. A deleted or expired document still has its proof.
+
+```bash
+poli documents proof doc_abc123
+poli documents proof doc_abc123 -o proof.jws          # also write the signed proof
+poli documents proof doc_abc123 --json | jq '.proof.hashes.pdfSha256'
+```
+
+`-o <file>` writes the proof as a compact JWS (ES256), the token alone with no trailing newline. Any JOSE library verifies it offline against the public keys at `https://api.poli.page/.well-known/jwks.json`. `--json` prints `{ proof, jws }` as the API sent it.
+
+What the proof shows: a file with this SHA-256 is byte-identical to the one Poli Page generated at that date, according to Poli Page. It is not an electronic signature and not a qualified timestamp.
+
+A document generated before hashes were recorded has no proof: exit `2`. If the proof cannot be signed right now (`503 PROOF_SIGNING_UNAVAILABLE`), the command exits `3`: run it again.
+
+#### `poli documents verify <file>`
+
+Tells whether a local PDF is a document of your organization, unchanged since its generation. The file is hashed on your machine and only its SHA-256 is sent: the PDF never leaves it.
+
+```bash
+poli documents verify invoice.pdf
+poli documents verify invoice.pdf --data invoice.json
+poli documents verify invoice.pdf --json | jq '.matches[0].documentId'
+```
+
+Each match shows the document ID, project, template, environment, generation date and state (`available`, `deleted`, `expired`). Only documents you can read are found: one in a project you have no access to answers like an unknown file. A file changed after its generation (signed, compressed, merged with another) no longer matches.
+
+`--data <file.json>` also checks the data the document was rendered from. The JSON file is hashed locally in canonical form (RFC 8785: key order and whitespace do not matter) and compared with the hash recorded for each match, which is shown as `matches`, `differs` or `not recorded`. The file is hashed as it is: pass the object that was sent as `data`, not a mock file that wraps it in `{ "locale": ..., "data": ... }`.
+
+`--json` prints `{ sha256, matches, dataSha256? }`; with `--data`, each match also has `dataMatches` and `recordedDataSha256` (`null` when none was recorded).
+
+Exit codes: `0` when at least one document matches (and, with `--data`, the data matches every one of them); `1` when none matches or a data hash differs or was not recorded; `2` when the file or the data file cannot be read, or the data file is not JSON.
+
 ---
 
 ## Manifest format
@@ -688,7 +722,7 @@ Every command that returns a payload (renders, descriptors, publishes) follows t
 
 Either the summary **or** the JSON — never both at once. Errors always go to stderr with a clear message.
 
-Commands that take this contract: `render`, `documents get`, `documents preview`, `documents thumbnails`, `whoami`, `publish`, `env list`, `env remove-project`, `init --starter`, `clone`, `sync`.
+Commands that take this contract: `render`, `documents get`, `documents preview`, `documents thumbnails`, `documents proof`, `documents verify`, `whoami`, `publish`, `env list`, `env remove-project`, `init --starter`, `clone`, `sync`.
 
 Imperative commands (`init` without `--starter`, `new`, `link`, `unlink`, `logout`, `documents delete`, `login`) don't have a JSON payload to forward: they just acknowledge with a `✓` line on success.
 
@@ -699,7 +733,7 @@ Imperative commands (`init` without `--starter`, `new`, `link`, `unlink`, `logou
 | Code | Meaning                                                                                                |
 | ---- | ------------------------------------------------------------------------------------------------------ |
 | `0`  | Success                                                                                                |
-| `1`  | Recoverable inconsistency (already linked)                                                             |
+| `1`  | Recoverable inconsistency (already linked; `documents verify` found no matching document, or the data does not match) |
 | `2`  | Invalid usage (bad args, template not found, project not published in that environment, `PROJECT_NOT_FOUND`, non-TTY context where TTY is required) |
 | `3`  | Network / API error (timeout, 5xx, unspecified 4xx)                                                    |
 | `4`  | Not authenticated: run `poli login` or set `POLI_PAGE_API_KEY`; or the API answered `MISSING_API_KEY`, `INVALID_API_KEY` or `API_KEY_EXPIRED`; or `poli login` timed out |
@@ -893,6 +927,10 @@ A publish of the same project and environment is running. `poli render name@<env
 ### `403 THUMBNAILS_NOT_AVAILABLE`
 
 Thumbnails via `poli documents thumbnails` are a paid-tier feature. Upgrade to Starter from the dashboard. Exit code `5`.
+
+### `This document has no integrity proof: it was generated before hashes were recorded.`
+
+`poli documents proof` got `404 PROOF_NOT_AVAILABLE`: the document exists, but it was generated before Poli Page recorded document hashes, and those are not computed afterwards. Render it again to get a document with a proof. Exit code `2`.
 
 ### `429 OVERAGE_CAP_EXCEEDED`
 

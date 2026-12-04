@@ -25,6 +25,7 @@ import {
 	ProjectRoleRequiredError,
 	ProjectAccessRequiresProError,
 	PROJECT_ACCESS_MESSAGES,
+	NetworkError,
 } from '../src/api-client.js';
 import { ExitCode, errorToExitCode } from '../src/exit-codes.js';
 import realResponses from './fixtures/api-error-responses.json';
@@ -398,6 +399,17 @@ describe('api-client error mapping', () => {
 			expect(err.message).toMatch(/Cannot reach the API/i);
 			expect(err.message).toMatch(/api\.poli\.page/);
 			expect(err.message).toMatch(/ENOTFOUND/);
+		});
+
+		it('is a NetworkError, which exits 3 (cli-spec §1.2)', async () => {
+			vi.stubGlobal(
+				'fetch',
+				vi.fn().mockRejectedValue(new TypeError('fetch failed', { cause: new Error('down') }))
+			);
+
+			const err = await callAnyEndpoint().catch((e) => e);
+			expect(err).toBeInstanceOf(NetworkError);
+			expect(errorToExitCode(err)).toBe(3);
 		});
 
 		it('still wraps when the cause has no code', async () => {

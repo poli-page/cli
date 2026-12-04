@@ -1,0 +1,80 @@
+[
+	{
+		"name": "keys out of order at two depths",
+		"json": "{\"b\":1,\"a\":{\"d\":true,\"c\":null}}",
+		"canonical": "{\"a\":{\"c\":null,\"d\":true},\"b\":1}",
+		"sha256": "c6bcd213f27729acf865ace85779165d187ed34a6b109ec0d251a86115a3c587"
+	},
+	{
+		"name": "a float with no fraction is an integer",
+		"json": "{\"a\":1.0}",
+		"canonical": "{\"a\":1}",
+		"sha256": "015abd7f5cc57a2dd94b7590f04ad8084273905ee33ec5cebeae62276a97f862"
+	},
+	{
+		"name": "a large exponent",
+		"json": "{\"a\":1e21}",
+		"canonical": "{\"a\":1e+21}",
+		"sha256": "a18fbc0bcef4f91fedea4a6ff70089101462846a93a65795324a14b10cb5c4d9"
+	},
+	{
+		"name": "small numbers",
+		"json": "{\"a\":0.000001,\"b\":1e-7}",
+		"canonical": "{\"a\":0.000001,\"b\":1e-7}",
+		"sha256": "dbaa36b84d8229460cfb838ead61afff677aa0c5c1526e2b1d7e111ea69def5b"
+	},
+	{
+		"name": "negative zero is zero",
+		"json": "{\"a\":-0}",
+		"canonical": "{\"a\":0}",
+		"sha256": "45b619e97b5d9b029af4522e9ffb02fa99ff2bf226c82ee22a7cc10269a557e8"
+	},
+	{
+		"name": "an integer above 2^53 is what JSON.parse reads",
+		"json": "{\"a\":9007199254740993}",
+		"canonical": "{\"a\":9007199254740992}",
+		"sha256": "65c07d758377f303542fde97a8fe78f29a66c1e062b8f80fed3106a6d106d88b"
+	},
+	{
+		"name": "keys sort by UTF-16 code unit, not code point",
+		"json": "{\"\\ufb33\":5,\"\\ud83d\\ude00\":3,\"\\u20ac\":1,\"\\u00e9\":2,\"z\":4}",
+		"canonical": "{\"z\":4,\"é\":2,\"€\":1,\"😀\":3,\"דּ\":5}",
+		"sha256": "664f6ca36a6e8fdce026b0d2a75c1916d880b028b615157ffd086813e28c7131"
+	},
+	{
+		"name": "string escapes",
+		"json": "{\"s\":\"\\u0000\\n\\\"</script>\\u00e9\\t\\u001f\"}",
+		"canonical": "{\"s\":\"\\u0000\\n\\\"</script>é\\t\\u001f\"}",
+		"sha256": "720fd95fcb75dbd01d3510b29d225c2b964ab9eeb199b349439e8c291397c2fc"
+	},
+	{
+		"name": "empty object, empty array, null",
+		"json": "{\"o\":{},\"a\":[],\"n\":null}",
+		"canonical": "{\"a\":[],\"n\":null,\"o\":{}}",
+		"sha256": "5d37bdb92992c244236f789b244da212fc0f38d1f7a82072746d83d539077e7b"
+	},
+	{
+		"name": "arrays keep their order",
+		"json": "[3,1,[2,{\"b\":1,\"a\":2}]]",
+		"canonical": "[3,1,[2,{\"a\":2,\"b\":1}]]",
+		"sha256": "ad0384fbb77fd54f6cf33553f1e61fc25cc6d264679f90524e2422fadca89d97"
+	},
+	{
+		"name": "whitespace and a typical payload",
+		"json": "{ \"invoiceNumber\": \"F-2026-0042\", \"total\": 1234.50,\n  \"lines\": [ {\"qty\": 2, \"label\": \"Café\"} ] }",
+		"canonical": "{\"invoiceNumber\":\"F-2026-0042\",\"lines\":[{\"label\":\"Café\",\"qty\":2}],\"total\":1234.5}",
+		"sha256": "cdca1cd422f3ba271f47048185a11d78e0c04ded69d9a73304248d50ad351cc6"
+	},
+	{
+		"name": "__proto__ is an ordinary key",
+		"json": "{\"b\":2,\"__proto__\":{\"a\":1}}",
+		"canonical": "{\"__proto__\":{\"a\":1},\"b\":2}",
+		"sha256": "8d6c652f4aa72c9b091d3bbace50453a7acf63914c029720b36c6feb1db06324"
+	},
+	{
+		"name": "a top-level string",
+		"json": "\"x\"",
+		"canonical": "\"x\"",
+		"sha256": "ba2df4903a2c14e86dc3bcca58911b44ac1d2514b7227bf6eb08cfb978f55a1b"
+	}
+]
