@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **A project lost before `poli dev` or `poli sync` starts exits `2` with the `PROJECT_NOT_FOUND` message, instead of `6`.** When the linked project was deleted, or restricted with no access left, the manifest check found its `projectId` missing from the organization's projects and reported the manifest as naming more than one project. It now stops with the same message and exit code as when access is lost during a session, for `poli dev`, `poli dev --no-preview`, `poli sync` and `poli publish` with a session. Exit `6` stays for a manifest whose ids really disagree, such as a `projectSlug` that names another project of the organization.
+
 ## [0.13.0] — 2026-12-04
 
 ### Added

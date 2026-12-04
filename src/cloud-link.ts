@@ -1,6 +1,6 @@
 import { readFile, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { ApiClient } from './api-client.js';
+import { ProjectNotFoundError, type ApiClient } from './api-client.js';
 import { getCredentialsDir, writePrivateFile } from './credentials.js';
 import { LINKS_FILENAME } from './constants.js';
 import { ExitCode } from './exit-codes.js';
@@ -36,7 +36,9 @@ function mismatch(detail: string): CloudLinkMismatchError {
 /**
  * Sync writes to `projectId` in `orgSlug`'s organization while publish and
  * render address `projectSlug` with `orgId`: refuse a manifest whose ids do
- * not all name the same project, so no command writes somewhere else.
+ * not all name the same project, so no command writes somewhere else. A
+ * project the organization no longer lists to the caller is lost, not a
+ * mismatch: that throws `ProjectNotFoundError` (exit 2).
  */
 export async function verifyCloudLink(
 	client: ApiClient,
@@ -52,10 +54,22 @@ export async function verifyCloudLink(
 		throw mismatch(`orgId "${cloud.orgId}" is not organization "${oneLine(org.slug)}" (${org.id})`);
 	}
 
+	// The listing holds only the projects the caller can access.
 	const projects = await client.listProjects(session, org.id);
 	const project = projects.find((p) => p.id === cloud.projectId);
 	if (!project) {
-		throw mismatch(`projectId "${cloud.projectId}" is not a project of "${oneLine(org.slug)}"`);
+		const bySlug =
+			cloud.projectSlug === undefined
+				? undefined
+				: projects.find((p) => p.slug === cloud.projectSlug);
+		if (bySlug) {
+			throw mismatch(
+				`projectId "${cloud.projectId}" is not a project of "${oneLine(org.slug)}", whose project "${oneLine(bySlug.slug)}" is ${bySlug.id}`
+			);
+		}
+		// Not listed and no other project named: the project was deleted, or
+		// restricted with no access left, as the API answers PROJECT_NOT_FOUND.
+		throw new ProjectNotFoundError();
 	}
 	if (cloud.projectSlug !== undefined && cloud.projectSlug !== project.slug) {
 		throw mismatch(
