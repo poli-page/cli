@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.0] — 2026-12-04
+
 ### Added
 - **`poli link --access open|restricted` and `--team <slug>` choose the access of the project the link creates.** `--team` restricts it to a team you belong to (looked up in the organization's teams) and implies `--access restricted`. Without either flag nothing changes: no access is sent, the organization's setting for new projects applies, else the project is open. When the created project is restricted, `poli link` adds the line `Access: restricted. Only the organization's owners and admins, and the members and teams granted access, can see it.` These are refused with exit `2` before anything is written: an `--access` other than `open` or `restricted`, `--team` with `--access open`, a team the organization does not have or one you are not in (the message lists your teams), and `--access` or `--team` when the organization already has the project (its access is changed in the dashboard). A slug taken by a restricted project you cannot see now says so (`... that you cannot see: it is restricted ...`, exit `3`) instead of a bare `409 SLUG_ALREADY_EXISTS`.
 
@@ -507,7 +509,8 @@ auth improvements.
 - `poli versions list` / `poli versions download` — manage published versions.
 - `poli thumbnail` — generate page thumbnail images via the cloud API.
 
-[Unreleased]: https://github.com/poli-page/cli/compare/v0.12.0...HEAD
+[Unreleased]: https://github.com/poli-page/cli/compare/v0.13.0...HEAD
+[0.13.0]: https://github.com/poli-page/cli/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/poli-page/cli/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/poli-page/cli/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/poli-page/cli/compare/v0.9.0...v0.10.0
