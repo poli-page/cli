@@ -3,6 +3,7 @@ import { registerDocumentsGetCommand } from './get.js';
 import { registerDocumentsDeleteCommand } from './delete.js';
 import { registerDocumentsThumbnailsCommand } from './thumbnails.js';
 import { registerDocumentsPreviewCommand } from './preview.js';
+import { registerDocumentsProofCommand } from './proof.js';
 
 export function registerDocumentsCommands(program: Command): void {
 	const documents = program
@@ -15,4 +16,5 @@ export function registerDocumentsCommands(program: Command): void {
 	registerDocumentsDeleteCommand(documents);
 	registerDocumentsThumbnailsCommand(documents);
 	registerDocumentsPreviewCommand(documents);
+	registerDocumentsProofCommand(documents);
 }

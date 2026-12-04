@@ -60,7 +60,7 @@ export function registerDocumentsGetCommand(documents: Command): void {
 }
 
 type ChalkFn = (s: string) => string;
-type ChalkLike = Record<'green' | 'cyan' | 'yellow' | 'red' | 'gray' | 'bold' | 'dim', ChalkFn>;
+export type ChalkLike =Record<'green' | 'cyan' | 'yellow' | 'red' | 'gray' | 'bold' | 'dim', ChalkFn>;
 
 export function printDescriptor(doc: DocumentDescriptor, chalk: ChalkLike): void {
 	const created = new Date(doc.createdAt).toLocaleString();
@@ -90,7 +90,7 @@ export function printDescriptor(doc: DocumentDescriptor, chalk: ChalkLike): void
 	}
 }
 
-function formatBytes(bytes: number): string {
+export function formatBytes(bytes: number): string {
 	if (bytes < 1024) return `${bytes} B`;
 	if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
 	return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;

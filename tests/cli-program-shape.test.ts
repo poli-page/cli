@@ -100,6 +100,29 @@ describe('cli program shape — no versions, push or preview', () => {
 	});
 });
 
+describe('cli program shape: documents proof and verify', () => {
+	type Arg = { name(): string; required: boolean };
+	const sub = (name: string) => {
+		const cmd = findCommand('documents').commands.find((c) => c.name() === name);
+		if (!cmd) throw new Error(`Command "documents ${name}" not found`);
+		return cmd;
+	};
+
+	it('`documents proof` takes <id>, -o and --json', () => {
+		const cmd = sub('proof');
+		const args = (cmd as unknown as { registeredArguments: Arg[] }).registeredArguments;
+		expect(args.map((a) => [a.name(), a.required])).toEqual([['id', true]]);
+		expect(cmd.options.map((o) => o.flags)).toEqual(['-o, --output <file>', '--json']);
+	});
+
+	it('`documents verify` takes <file>, --data and --json', () => {
+		const cmd = sub('verify');
+		const args = (cmd as unknown as { registeredArguments: Arg[] }).registeredArguments;
+		expect(args.map((a) => [a.name(), a.required])).toEqual([['file', true]]);
+		expect(cmd.options.map((o) => o.flags)).toEqual(['--data <file>', '--json']);
+	});
+});
+
 describe('cli program shape — init', () => {
 	const cmd = findCommand('init');
 
