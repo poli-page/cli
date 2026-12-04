@@ -10,6 +10,7 @@ import {
 	ApiError,
 	EnvironmentNotFoundError,
 	EnvironmentProtectedError,
+	ProjectNotFoundError,
 	UnsupportedFileTypeError,
 	type ApiClient,
 	type EnvironmentInfo,
@@ -410,15 +411,27 @@ describe('poli publish', () => {
 			expect(calls).toHaveLength(0);
 		});
 
-		it('refuses a projectId that is not in the organization, without publishing', async () => {
+		it('refuses a projectId that is not its projectSlug project, exit 6, without publishing', async () => {
 			const calls: PublishCall[] = [];
-			const client = makeClient(calls, { listProjects: async () => [] });
+			const client = makeClient(calls, {
+				listProjects: async () => [{ id: 'proj_2', name: 'Invoices', slug: 'invoices' }],
+			});
 			const err = await run({ env: 'sandbox', yes: true }, client).catch((e) => e);
 			expect(err.message).toMatch(
-				/projectId "8274f64d-4ea2-4f96-b596-5727a7b17268" is not a project of "acme"/
+				/projectId "8274f64d-4ea2-4f96-b596-5727a7b17268" is not a project of "acme", whose project "invoices" is proj_2/
 			);
+			expect(errorToExitCode(err)).toBe(ExitCode.INVALID_LOCAL_STATE);
 			expect(calls).toHaveLength(0);
 		});
+	});
+
+	it('a project the organization no longer lists is PROJECT_NOT_FOUND, exit 2, without publishing', async () => {
+		const calls: PublishCall[] = [];
+		const client = makeClient(calls, { listProjects: async () => [] });
+		const err = await run({ env: 'sandbox', yes: true }, client).catch((e) => e);
+		expect(err).toBeInstanceOf(ProjectNotFoundError);
+		expect(errorToExitCode(err)).toBe(ExitCode.INVALID_USAGE);
+		expect(calls).toHaveLength(0);
 	});
 
 	describe('unknown environment', () => {

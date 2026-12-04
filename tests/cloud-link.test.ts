@@ -10,6 +10,7 @@ import {
 	verifyCloudLink,
 } from '../src/cloud-link.js';
 import { ExitCode, errorToExitCode } from '../src/exit-codes.js';
+import { PROJECT_ACCESS_MESSAGES, ProjectNotFoundError } from '../src/api-client.js';
 import { createFakeApiClient } from './helpers/fake-api-client.js';
 
 describe('confirmed links (~/.polipage/links.json)', () => {
@@ -128,6 +129,37 @@ describe('verifyCloudLink', () => {
 		expect(errorToExitCode(err)).toBe(ExitCode.INVALID_LOCAL_STATE);
 	});
 
+	// The organization's listing holds only the projects the caller can
+	// access: a deleted project, or a restricted one with no access left, is
+	// not in it. That is the project lost, not a manifest whose ids disagree.
+	it.each([
+		['with its projectSlug', { projectSlug: 'gone' }],
+		['without a projectSlug (legacy block)', {}],
+	])('reports a projectId the organization does not list as PROJECT_NOT_FOUND, %s', async (_, extra) => {
+		const err = await verifyCloudLink(client, 'sess', {
+			orgSlug: 'acme',
+			orgId: 'org_1',
+			projectId: 'proj_gone',
+			...extra,
+		}).catch((e: unknown) => e);
+		expect(err).toBeInstanceOf(ProjectNotFoundError);
+		expect((err as Error).message).toBe(PROJECT_ACCESS_MESSAGES.PROJECT_NOT_FOUND);
+		expect(errorToExitCode(err)).toBe(ExitCode.INVALID_USAGE);
+	});
+
+	it('refuses a projectSlug that names another project than projectId, as invalid local state', async () => {
+		const err = await verifyCloudLink(client, 'sess', {
+			orgSlug: 'acme',
+			projectId: 'proj_2',
+			projectSlug: 'invoices',
+		}).catch((e: unknown) => e);
+		expect(err).toBeInstanceOf(CloudLinkMismatchError);
+		expect((err as Error).message).toContain(
+			'projectId "proj_2" is not a project of "acme", whose project "invoices" is proj_1'
+		);
+		expect(errorToExitCode(err)).toBe(ExitCode.INVALID_LOCAL_STATE);
+	});
+
 	describe('prints manifest and server text on one line', () => {
 		const escClient = createFakeApiClient({
 			getOrganizations: async () => [{ id: 'org_1', name: 'Acme', slug: 'ac\u001bme' }],
@@ -151,9 +183,15 @@ describe('verifyCloudLink', () => {
 			).toContain('orgId "org_2" is not organization "ac me" (org_1)');
 		});
 
-		it('in the organization slug of an unknown projectId', async () => {
-			expect(await messageOf({ orgSlug: 'ac\u001bme', projectId: 'proj_2' })).toContain(
-				'projectId "proj_2" is not a project of "ac me"'
+		it('in both slugs of a projectId that is not its projectSlug project', async () => {
+			expect(
+				await messageOf({
+					orgSlug: 'ac\u001bme',
+					projectId: 'proj_2',
+					projectSlug: 'inv\u001b[2Joices',
+				})
+			).toContain(
+				'projectId "proj_2" is not a project of "ac me", whose project "inv [2Joices" is proj_1'
 			);
 		});
 

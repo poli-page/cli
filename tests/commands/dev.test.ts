@@ -33,6 +33,7 @@ import { MANIFEST_FILENAME } from '../../src/constants.js';
 import { errorToExitCode } from '../../src/exit-codes.js';
 import {
 	ApiError,
+	PROJECT_ACCESS_MESSAGES,
 	ProjectNotFoundError,
 	ProjectRoleRequiredError,
 	UnsupportedFileTypeError,
@@ -1417,8 +1418,16 @@ describe('poli dev', () => {
 			expect(events.at(-1)).toEqual({ type: 'stopped' });
 		});
 
-		it('the command prints the message and exits with its code', async () => {
-			await setupTemplate(projectDir, 'invoice');
+		/**
+		 * Runs `poli <args>` in the linked project against a fake API: the
+		 * organization's project listing answers `projects` (a lost project is
+		 * left out of it), and every other request `fallback`.
+		 */
+		async function runCommand(
+			args: string[],
+			projects: Array<{ id: string; name: string; slug: string }>,
+			fallback: { status: number; body: unknown }
+		): Promise<{ exitCode: typeof process.exitCode; errors: string }> {
 			stubHome(fakeHome);
 			vi.stubEnv('POLI_API_URL', 'https://api.poli.page');
 			const errors: string[] = [];
@@ -1441,26 +1450,14 @@ describe('poli dev', () => {
 							{ id: '0e89d99e-1516-4b48-baa1-f49e660ad1c1', name: 'Acme', slug: 'acme' },
 						]);
 					}
-					if (url.endsWith('/projects')) {
-						return json(200, [
-							{ id: '8274f64d-4ea2-4f96-b596-5727a7b17268', name: 'Demo', slug: 'demo' },
-						]);
-					}
-					return json(403, {
-						error: 'PROJECT_ROLE_REQUIRED',
-						requiredRole: 'developer',
-						requestId: 'r',
-					});
+					if (url.endsWith('/projects')) return json(200, projects);
+					return json(fallback.status, fallback.body);
 				})
 			);
 			try {
 				process.exitCode = undefined;
-				await createProgram().parseAsync(['dev', '--no-preview'], { from: 'user' });
-
-				expect(process.exitCode).toBe(5);
-				expect(errors.join('\n')).toContain(
-					'Your role on this project is too low: this needs the developer role.'
-				);
+				await createProgram().parseAsync(args, { from: 'user' });
+				return { exitCode: process.exitCode, errors: errors.join('\n') };
 			} finally {
 				process.exitCode = savedExit;
 				vi.unstubAllEnvs();
@@ -1469,6 +1466,46 @@ describe('poli dev', () => {
 				spyLog.mockRestore();
 				cwd.mockRestore();
 			}
+		}
+
+		const DEMO = { id: '8274f64d-4ea2-4f96-b596-5727a7b17268', name: 'Demo', slug: 'demo' };
+		const UNEXPECTED = { status: 500, body: { error: 'UNEXPECTED', requestId: 'r' } };
+
+		it('the command prints the message and exits with its code', async () => {
+			await setupTemplate(projectDir, 'invoice');
+			const { exitCode, errors } = await runCommand(['dev', '--no-preview'], [DEMO], {
+				status: 403,
+				body: { error: 'PROJECT_ROLE_REQUIRED', requiredRole: 'developer', requestId: 'r' },
+			});
+
+			expect(exitCode).toBe(5);
+			expect(errors).toContain(
+				'Your role on this project is too low: this needs the developer role.'
+			);
+		});
+
+		// The project was deleted, or restricted with no access left, before
+		// the command started: the organization's listing no longer has it.
+		for (const args of [['dev', '--no-open'], ['dev', '--no-preview'], ['sync']]) {
+			it(`\`poli ${args.join(' ')}\` exits 2 with PROJECT_NOT_FOUND when the project is lost before start-up`, async () => {
+				await setupTemplate(projectDir, 'invoice');
+				const { exitCode, errors } = await runCommand(args, [], UNEXPECTED);
+
+				expect(exitCode).toBe(2);
+				expect(errors).toContain(PROJECT_ACCESS_MESSAGES.PROJECT_NOT_FOUND);
+			});
+		}
+
+		it('a manifest whose projectId and projectSlug name different projects still exits 6', async () => {
+			await setupTemplate(projectDir, 'invoice');
+			const { exitCode, errors } = await runCommand(
+				['dev', '--no-preview'],
+				[{ ...DEMO, id: '11111111-2222-4333-8444-555555555555' }],
+				UNEXPECTED
+			);
+
+			expect(exitCode).toBe(6);
+			expect(errors).toContain('names more than one project');
 		});
 	});
 
