@@ -10,6 +10,7 @@ import {
 	verifyExitCode,
 	type DocumentsVerifyResult,
 } from '../../../src/commands/documents/verify.js';
+import { createProgram } from '../../../src/program.js';
 import { writeCredentials } from '../../../src/credentials.js';
 import {
 	ApiError,
@@ -278,6 +279,20 @@ describe('executeDocumentsVerify', () => {
 			expect(verifyExitCode(result)).toBe(1);
 		});
 
+		it('gives no hint when the data hash was not recorded: nothing differs', async () => {
+			await writeFile(join(tempDir, 'mock.json'), '{"locale":"fr","data":{"a":1}}');
+			const result = await run(
+				{
+					verifyIntegrity: async () => [match('doc_1')],
+					documentProof: async (_a, _o, id) => proofOf(id, null),
+				},
+				{ data: 'mock.json' }
+			);
+
+			expect(result.matches[0].dataMatches).toBe(false);
+			expect(result.mockFileHint).toBeFalsy();
+		});
+
 		it('gives no hint when a file that wraps its data matches as it is', async () => {
 			const text = '{"locale":"fr","data":{"a":1}}';
 			await writeFile(join(tempDir, 'wrapped.json'), text);
@@ -350,6 +365,96 @@ describe('executeDocumentsVerify', () => {
 	it('refuses before reading credentials when the file is unreadable', async () => {
 		delete process.env.POLI_PAGE_API_KEY;
 		await expect(run({}, { file: 'nope.pdf' })).rejects.toBeInstanceOf(UsageError);
+	});
+});
+
+// The command as `poli` runs it: exit 1 is a verdict ("no such document"), so
+// a failure to ask must never produce it.
+describe('poli documents verify (the command)', () => {
+	let tempDir: string;
+	let savedEnv: string | undefined;
+	let savedExitCode: typeof process.exitCode;
+	let out: string[];
+	let errors: string[];
+
+	beforeEach(async () => {
+		tempDir = await mkdtemp(join(tmpdir(), 'poli-docs-verify-cmd-'));
+		await writeFile(join(tempDir, 'invoice.pdf'), PDF_BYTES);
+		savedEnv = process.env.POLI_PAGE_API_KEY;
+		process.env.POLI_PAGE_API_KEY = testApiKey('live');
+		savedExitCode = process.exitCode;
+		process.exitCode = undefined;
+		out = [];
+		errors = [];
+		vi.spyOn(console, 'log').mockImplementation((m: unknown = '') => void out.push(String(m)));
+		vi.spyOn(console, 'error').mockImplementation(
+			(m: unknown = '') => void errors.push(String(m))
+		);
+	});
+
+	afterEach(async () => {
+		vi.restoreAllMocks();
+		vi.unstubAllGlobals();
+		process.exitCode = savedExitCode;
+		if (savedEnv === undefined) {
+			delete process.env.POLI_PAGE_API_KEY;
+		} else {
+			process.env.POLI_PAGE_API_KEY = savedEnv;
+		}
+		await rm(tempDir, { recursive: true, force: true });
+	});
+
+	const verify = (...args: string[]) =>
+		createProgram().parseAsync(['documents', 'verify', join(tempDir, 'invoice.pdf'), ...args], {
+			from: 'user',
+		});
+
+	it('exits 3, not 1, and prints no verdict when the API cannot be reached', async () => {
+		vi.stubGlobal(
+			'fetch',
+			vi.fn().mockRejectedValue(new TypeError('fetch failed', { cause: new Error('down') }))
+		);
+
+		await verify();
+
+		expect(process.exitCode).toBe(3);
+		expect(out).toEqual([]);
+		expect(errors.join('\n')).toMatch(/Cannot reach the API/);
+	});
+
+	it('exits 1 with the JSON verdict when no document matches', async () => {
+		vi.stubGlobal(
+			'fetch',
+			vi.fn().mockResolvedValue(
+				new Response(JSON.stringify({ matches: [] }), {
+					status: 200,
+					headers: { 'Content-Type': 'application/json' },
+				})
+			)
+		);
+
+		await verify('--json');
+
+		expect(process.exitCode).toBe(1);
+		expect(JSON.parse(out.join('\n'))).toEqual({ sha256: PDF_SHA, matches: [] });
+		expect(errors).toEqual([]);
+	});
+
+	it('exits 0 and leaves the exit code alone when a document matches', async () => {
+		vi.stubGlobal(
+			'fetch',
+			vi.fn().mockResolvedValue(
+				new Response(JSON.stringify({ matches: [match('doc_1')] }), {
+					status: 200,
+					headers: { 'Content-Type': 'application/json' },
+				})
+			)
+		);
+
+		await verify('--json');
+
+		expect(process.exitCode).toBeUndefined();
+		expect(JSON.parse(out.join('\n'))).toEqual({ sha256: PDF_SHA, matches: [match('doc_1')] });
 	});
 });
 

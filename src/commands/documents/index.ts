@@ -10,7 +10,7 @@ export function registerDocumentsCommands(program: Command): void {
 	const documents = program
 		.command('documents')
 		.description(
-			'Manage stored documents (get, delete, thumbnails, preview, proof, verify). No `list` — track ids in your application.'
+			'Manage stored documents (get, delete, thumbnails, preview, proof, verify). No `list`: track ids in your application.'
 		);
 
 	registerDocumentsGetCommand(documents);

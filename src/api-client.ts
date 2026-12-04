@@ -19,6 +19,14 @@ export class ApiError extends Error {
 	}
 }
 
+/**
+ * The API could not be reached at all (DNS, refused connection, dropped
+ * socket): no answer, so not an `ApiError`. Exits 3 (cli-spec §1.2).
+ */
+export class NetworkError extends Error {
+	readonly exitCode = 3;
+}
+
 export class QuotaExceededError extends ApiError {
 	constructor(message: string, retryAfter?: number) {
 		super('QUOTA_EXCEEDED', 429, message, retryAfter);
@@ -661,7 +669,7 @@ export function createApiClient(baseUrl?: string): ApiClient {
 			// CLI prints something actionable (which host failed to resolve,
 			// which port refused the connection, …).
 			if (err instanceof TypeError && err.message === 'fetch failed') {
-				throw new Error(formatNetworkError(fullUrl, err));
+				throw new NetworkError(formatNetworkError(fullUrl, err));
 			}
 			throw err;
 		}

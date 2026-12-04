@@ -60,7 +60,7 @@ export function registerDocumentsGetCommand(documents: Command): void {
 }
 
 type ChalkFn = (s: string) => string;
-export type ChalkLike =Record<'green' | 'cyan' | 'yellow' | 'red' | 'gray' | 'bold' | 'dim', ChalkFn>;
+export type ChalkLike = Record<'green' | 'cyan' | 'yellow' | 'red' | 'gray' | 'bold' | 'dim', ChalkFn>;
 
 export function printDescriptor(doc: DocumentDescriptor, chalk: ChalkLike): void {
 	const created = new Date(doc.createdAt).toLocaleString();

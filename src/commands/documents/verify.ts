@@ -79,7 +79,8 @@ export async function executeDocumentsVerify(
 		});
 	}
 
-	const differs = matches.some((m) => m.dataMatches === false);
+	// A hash that was not recorded does not differ: the hint is for one that does.
+	const differs = matches.some((m) => m.dataMatches === false && m.recordedDataSha256 !== null);
 	return {
 		sha256,
 		dataSha256: data.sha256,
@@ -169,7 +170,9 @@ export function printVerify(result: DocumentsVerifyResult, file: string, chalk: 
 	for (const match of matches) {
 		console.log('');
 		console.log(`  ${chalk.bold(oneLine(match.documentId))}`);
-		console.log(`    Project:     ${match.projectSlug === null ? '(none)' : oneLine(match.projectSlug)}`);
+		console.log(
+			`    Project:     ${match.projectSlug === null ? '(none)' : oneLine(match.projectSlug)}`
+		);
 		console.log(
 			`    Template:    ${match.templateSlug === null ? '(unknown)' : oneLine(match.templateSlug)}`
 		);
