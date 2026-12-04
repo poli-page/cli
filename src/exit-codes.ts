@@ -38,6 +38,7 @@ import {
 	OrgMigratingError,
 	ThumbnailsNotAvailableError,
 	DocumentNotFoundError,
+	ProofNotAvailableError,
 	DocumentGoneError,
 	MissingOrgContextError,
 	EnvironmentProtectedError,
@@ -110,6 +111,7 @@ export function errorToExitCode(err: unknown): ExitCodeValue {
 		if (
 			err instanceof MissingOrgContextError ||
 			err instanceof DocumentNotFoundError ||
+			err instanceof ProofNotAvailableError ||
 			err instanceof ProjectNotFoundError ||
 			err instanceof EnvironmentNotFoundError ||
 			err instanceof UnsupportedFileTypeError ||

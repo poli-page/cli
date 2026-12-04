@@ -7,6 +7,7 @@ import {
 	OrgMigratingError,
 	ThumbnailsNotAvailableError,
 	DocumentNotFoundError,
+	ProofNotAvailableError,
 	ApiError,
 	EnvironmentProtectedError,
 	EnvironmentNotFoundError,
@@ -75,6 +76,18 @@ describe('errorToExitCode', () => {
 	it('returns INVALID_USAGE (2) for DocumentNotFoundError', () => {
 		expect(errorToExitCode(new DocumentNotFoundError('not found'))).toBe(
 			ExitCode.INVALID_USAGE
+		);
+	});
+
+	it('returns INVALID_USAGE (2) for ProofNotAvailableError', () => {
+		expect(errorToExitCode(new ProofNotAvailableError('no proof'))).toBe(
+			ExitCode.INVALID_USAGE
+		);
+	});
+
+	it('returns NETWORK_OR_API_ERROR (3) when the proof cannot be signed', () => {
+		expect(errorToExitCode(new ApiError('PROOF_SIGNING_UNAVAILABLE', 503, 'down'))).toBe(
+			ExitCode.NETWORK_OR_API_ERROR
 		);
 	});
 

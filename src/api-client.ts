@@ -69,6 +69,12 @@ export class DocumentNotFoundError extends ApiError {
 		super('DOCUMENT_NOT_FOUND', 404, message, retryAfter);
 	}
 }
+/** `404 PROOF_NOT_AVAILABLE`: a document generated before hashes were recorded. */
+export class ProofNotAvailableError extends ApiError {
+	constructor(message: string, retryAfter?: number) {
+		super('PROOF_NOT_AVAILABLE', 404, message, retryAfter);
+	}
+}
 export class DocumentGoneError extends ApiError {
 	constructor(message: string, retryAfter?: number) {
 		super('DOCUMENT_GONE', 410, message, retryAfter);
@@ -246,6 +252,7 @@ const TYPED_ERROR_REGISTRY: Record<string, TypedErrorCtor> = {
 	THUMBNAILS_NOT_AVAILABLE: ThumbnailsNotAvailableError,
 	DOCUMENT_NOT_FOUND: DocumentNotFoundError,
 	DOCUMENT_GONE: DocumentGoneError,
+	PROOF_NOT_AVAILABLE: ProofNotAvailableError,
 	ENVIRONMENT_PROTECTED: EnvironmentProtectedError,
 	ENVIRONMENT_NOT_FOUND: EnvironmentNotFoundError,
 	UNSUPPORTED_FILE_TYPE: UnsupportedFileTypeError,
@@ -406,6 +413,52 @@ export interface DocumentDescriptor {
 	expiresAt: string;
 }
 
+export type DocumentState = 'available' | 'deleted' | 'expired';
+
+/** The payload the proof's JWS signs (api-spec §12.7). */
+export interface DocumentProof {
+	iss: string;
+	iat: number;
+	type: string;
+	version: number;
+	document: {
+		id: string;
+		organizationId: string;
+		projectId: string | null;
+		projectSlug: string | null;
+		templateSlug: string | null;
+		environment: string;
+		createdAt: string;
+		pageCount: number;
+		sizeBytes: number;
+		format: string;
+		state: DocumentState;
+	};
+	hashes: {
+		pdfSha256: string;
+		dataSha256: string | null;
+		bundleHash: string | null;
+	};
+	engineVersion: string | null;
+}
+
+/** Result of `GET /v1/documents/:id/proof`. */
+export interface DocumentProofResult {
+	proof: DocumentProof;
+	/** Compact JWS (ES256) whose payload is `proof`. */
+	jws: string;
+}
+
+/** One document of `POST /v1/integrity/verify`: its PDF has the hash that was sent. */
+export interface IntegrityMatch {
+	documentId: string;
+	projectSlug: string | null;
+	templateSlug: string | null;
+	environment: string;
+	createdAt: string;
+	state: DocumentState;
+}
+
 /** Something a render did that its PDF alone does not show (api-spec §11.3). */
 export interface RenderDiagnostic {
 	kind: 'clipped' | 'missing-asset' | 'dropped-font';
@@ -564,6 +617,24 @@ export interface ApiClient {
 		orgIdHeader: string | undefined,
 		id: string
 	): Promise<DocumentPreviewResult>;
+	/**
+	 * `GET /v1/documents/:id/proof`: the integrity proof and its JWS. It answers
+	 * for a deleted or expired document too.
+	 */
+	documentProof(
+		authorization: string,
+		orgIdHeader: string | undefined,
+		id: string
+	): Promise<DocumentProofResult>;
+	/**
+	 * `POST /v1/integrity/verify`: the documents the caller can read whose PDF
+	 * has this SHA-256 (64 lowercase hex characters). None for an unknown hash.
+	 */
+	verifyIntegrity(
+		authorization: string,
+		orgIdHeader: string | undefined,
+		sha256: string
+	): Promise<IntegrityMatch[]>;
 }
 
 export function createApiClient(baseUrl?: string): ApiClient {
@@ -764,6 +835,31 @@ export function createApiClient(baseUrl?: string): ApiClient {
 			};
 		},
 
+		async documentProof(authorization, orgIdHeader, id) {
+			const headers: Record<string, string> = { Authorization: authorization };
+			if (orgIdHeader) {
+				headers['X-Poli-Org-Id'] = orgIdHeader;
+			}
+			const response = await request(`/v1/documents/${idSegment(id, 'document')}/proof`, {
+				method: 'GET',
+				headers,
+			});
+			return parseDocumentProofResult(await readJson(response, 'the document proof'));
+		},
+
+		async verifyIntegrity(authorization, orgIdHeader, sha256) {
+			const headers: Record<string, string> = { Authorization: authorization };
+			if (orgIdHeader) {
+				headers['X-Poli-Org-Id'] = orgIdHeader;
+			}
+			const response = await request('/v1/integrity/verify', {
+				method: 'POST',
+				headers,
+				body: JSON.stringify({ sha256 }),
+			});
+			return parseIntegrityMatches(await readJson(response, 'the integrity lookup'));
+		},
+
 		async documentThumbnails(authorization, orgIdHeader, id, options) {
 			const headers: Record<string, string> = {
 				'Content-Type': 'application/json',
@@ -948,6 +1044,88 @@ function parsePatchFilesResult(raw: unknown): PatchFilesResult {
 			return { path: f.path, sha256: f.sha256 };
 		}),
 	};
+}
+
+/** The body of a successful answer as JSON; a body that is not JSON is an unexpected answer. */
+async function readJson(response: Response, what: string): Promise<unknown> {
+	try {
+		return await response.json();
+	} catch {
+		throw unexpectedAnswer(what);
+	}
+}
+
+const DOCUMENT_STATES: readonly unknown[] = ['available', 'deleted', 'expired'];
+/** Three base64url parts: header, payload, signature. */
+const COMPACT_JWS = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
+
+const isRecord = (v: unknown): v is Record<string, unknown> =>
+	typeof v === 'object' && v !== null && !Array.isArray(v);
+const isStringOrNull = (v: unknown): v is string | null => v === null || typeof v === 'string';
+
+/**
+ * The proof is untrusted: the fields the CLI reads are checked, none is quoted
+ * in an error. The received object is returned as is, so a field a later API
+ * adds is still in `--json`.
+ */
+function parseDocumentProofResult(raw: unknown): DocumentProofResult {
+	const what = 'the document proof';
+	if (!isRecord(raw) || typeof raw.jws !== 'string' || !COMPACT_JWS.test(raw.jws)) {
+		throw unexpectedAnswer(what);
+	}
+	const proof = raw.proof;
+	if (!isRecord(proof) || !isRecord(proof.document) || !isRecord(proof.hashes)) {
+		throw unexpectedAnswer(what);
+	}
+	const { document, hashes } = proof;
+	if (
+		typeof proof.iss !== 'string' ||
+		typeof proof.iat !== 'number' ||
+		typeof proof.type !== 'string' ||
+		typeof proof.version !== 'number' ||
+		!isStringOrNull(proof.engineVersion) ||
+		typeof document.id !== 'string' ||
+		typeof document.organizationId !== 'string' ||
+		!isStringOrNull(document.projectId) ||
+		!isStringOrNull(document.projectSlug) ||
+		!isStringOrNull(document.templateSlug) ||
+		typeof document.environment !== 'string' ||
+		typeof document.createdAt !== 'string' ||
+		typeof document.pageCount !== 'number' ||
+		typeof document.sizeBytes !== 'number' ||
+		typeof document.format !== 'string' ||
+		!DOCUMENT_STATES.includes(document.state) ||
+		typeof hashes.pdfSha256 !== 'string' ||
+		!HEX64.test(hashes.pdfSha256) ||
+		!(
+			hashes.dataSha256 === null ||
+			(typeof hashes.dataSha256 === 'string' && HEX64.test(hashes.dataSha256))
+		) ||
+		!isStringOrNull(hashes.bundleHash)
+	) {
+		throw unexpectedAnswer(what);
+	}
+	return raw as unknown as DocumentProofResult;
+}
+
+/** The lookup's answer is untrusted: every match is checked, none is quoted in an error. */
+function parseIntegrityMatches(raw: unknown): IntegrityMatch[] {
+	const what = 'the integrity lookup';
+	if (!isRecord(raw) || !Array.isArray(raw.matches)) throw unexpectedAnswer(what);
+	return raw.matches.map((item: unknown) => {
+		if (
+			!isRecord(item) ||
+			typeof item.documentId !== 'string' ||
+			!isStringOrNull(item.projectSlug) ||
+			!isStringOrNull(item.templateSlug) ||
+			typeof item.environment !== 'string' ||
+			typeof item.createdAt !== 'string' ||
+			!DOCUMENT_STATES.includes(item.state)
+		) {
+			throw unexpectedAnswer(what);
+		}
+		return item as unknown as IntegrityMatch;
+	});
 }
 
 /** The listing is untrusted: every entry is checked, none is quoted in an error. */
