@@ -8,7 +8,7 @@ import { readCredentials, writeCredentials } from '../../src/credentials.js';
 import { writeManifest } from '../../src/manifest.js';
 import { createProgram } from '../../src/program.js';
 import { CREDENTIALS_DIR } from '../../src/constants.js';
-import { ExitCode } from '../../src/exit-codes.js';
+import { ExitCode, errorToExitCode } from '../../src/exit-codes.js';
 import type { ApiClient, MeResponse } from '../../src/api-client.js';
 import { createFakeApiClient } from '../helpers/fake-api-client.js';
 import { testApiKey } from '../helpers/api-key.js';
@@ -140,6 +140,38 @@ describe('auth commands', () => {
 					openUrl: async () => {},
 				})
 			).rejects.toThrow(/expired/);
+		});
+
+		it('an expired device code exits 4 (not authenticated)', async () => {
+			const err = await executeDeviceLogin({
+				apiClient: createMockApiClient({
+					devicePoll: async () => ({ status: 'expired' as const }),
+				}),
+				homeDir: fakeHome,
+				openUrl: async () => {},
+			}).catch((e: unknown) => e);
+
+			expect(errorToExitCode(err)).toBe(ExitCode.NOT_AUTHENTICATED);
+		});
+
+		it('a login that times out exits 4 (not authenticated)', async () => {
+			const err = await executeDeviceLogin({
+				apiClient: createMockApiClient({
+					deviceRequest: async () => ({
+						deviceCode: 'device-code-123',
+						userCode: 'ABCD-1234',
+						verificationUrl: 'https://app.poli.page/auth/device?code=ABCD-1234',
+						expiresIn: 0,
+						interval: 0.01,
+					}),
+					devicePoll: async () => ({ status: 'authorization_pending' as const }),
+				}),
+				homeDir: fakeHome,
+				openUrl: async () => {},
+			}).catch((e: unknown) => e);
+
+			expect((err as Error).message).toMatch(/timed out/);
+			expect(errorToExitCode(err)).toBe(ExitCode.NOT_AUTHENTICATED);
 		});
 
 		it('handles request failure', async () => {

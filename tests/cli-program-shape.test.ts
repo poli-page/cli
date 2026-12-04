@@ -161,6 +161,11 @@ describe('cli program shape: link', () => {
 			expect.arrayContaining(['--org <slug>', '--existing', '--project <slug>'])
 		);
 	});
+
+	it('link exposes --access and --team', () => {
+		const flags = findCommand('link').options.map((o) => o.flags);
+		expect(flags).toEqual(expect.arrayContaining(['--access <mode>', '--team <slug>']));
+	});
 });
 
 // `poli dev --no-preview` is the sync loop `poli watch` was: one loop, one command.

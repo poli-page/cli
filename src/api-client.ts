@@ -130,6 +130,65 @@ export class ProjectOutOfScopeError extends ApiError {
 	}
 }
 
+/** A project role, lowest first (project access design: viewer < developer < maintainer). */
+export type ProjectRole = 'viewer' | 'developer' | 'maintainer';
+export type ProjectAccess = 'open' | 'restricted';
+
+const PROJECT_ROLES: readonly string[] = ['viewer', 'developer', 'maintainer'];
+
+// Project access errors (cli-spec §1.2). Like the API key errors, the message
+// is always the spec's actionable text; the server's detail is dropped.
+export const PROJECT_ACCESS_MESSAGES = {
+	PROJECT_NOT_FOUND:
+		'Project not found: it does not exist in this organization, or it is restricted and you have no access to it. Check the project slug, or ask an owner or admin of the organization for access. In a linked folder whose project is gone, run `poli unlink`, then `poli link`.',
+	PROJECT_ROLE_REQUIRED: (requiredRole: ProjectRole | null): string =>
+		requiredRole
+			? `Your role on this project is too low: this needs the ${requiredRole} role. Ask a maintainer of the project, or an owner or admin of the organization, to grant it to you.`
+			: 'Your role on this project is too low for this action. Ask a maintainer of the project, or an owner or admin of the organization, to grant it to you.',
+	PROJECT_ACCESS_REQUIRES_PRO:
+		'Restricting a project needs the Pro plan or above. Run `poli link` without `--access restricted` or `--team`, or upgrade the organization in the dashboard (Billing).',
+} as const;
+
+/** `404 PROJECT_NOT_FOUND`: no such project, or a restricted one the caller cannot access. Exits 2. */
+export class ProjectNotFoundError extends ApiError {
+	constructor(_message?: string, retryAfter?: number, body?: unknown) {
+		super('PROJECT_NOT_FOUND', 404, PROJECT_ACCESS_MESSAGES.PROJECT_NOT_FOUND, retryAfter, body);
+	}
+}
+
+/** `403 PROJECT_ROLE_REQUIRED`: the caller's role on the project is below the action's. Exits 5. */
+export class ProjectRoleRequiredError extends ApiError {
+	/** The body's `requiredRole`, kept only when it is a known role (the body is untrusted). */
+	readonly requiredRole: ProjectRole | null;
+
+	constructor(_message?: string, retryAfter?: number, body?: unknown) {
+		const raw = (body as { requiredRole?: unknown } | null | undefined)?.requiredRole;
+		const requiredRole =
+			typeof raw === 'string' && PROJECT_ROLES.includes(raw) ? (raw as ProjectRole) : null;
+		super(
+			'PROJECT_ROLE_REQUIRED',
+			403,
+			PROJECT_ACCESS_MESSAGES.PROJECT_ROLE_REQUIRED(requiredRole),
+			retryAfter,
+			body
+		);
+		this.requiredRole = requiredRole;
+	}
+}
+
+/** `403 PROJECT_ACCESS_REQUIRES_PRO`: restricting a project needs Pro and above. Exits 5. */
+export class ProjectAccessRequiresProError extends ApiError {
+	constructor(_message?: string, retryAfter?: number, body?: unknown) {
+		super(
+			'PROJECT_ACCESS_REQUIRES_PRO',
+			403,
+			PROJECT_ACCESS_MESSAGES.PROJECT_ACCESS_REQUIRES_PRO,
+			retryAfter,
+			body
+		);
+	}
+}
+
 const HEX64 = /^[0-9a-f]{64}$/;
 
 export interface DraftConflict {
@@ -196,6 +255,9 @@ const TYPED_ERROR_REGISTRY: Record<string, TypedErrorCtor> = {
 	API_KEY_EXPIRED: ApiKeyExpiredError,
 	PROJECT_OUT_OF_SCOPE: ProjectOutOfScopeError,
 	DRAFT_CONFLICT: DraftConflictError,
+	PROJECT_NOT_FOUND: ProjectNotFoundError,
+	PROJECT_ROLE_REQUIRED: ProjectRoleRequiredError,
+	PROJECT_ACCESS_REQUIRES_PRO: ProjectAccessRequiresProError,
 };
 
 export interface DeviceRequestResult {
@@ -392,6 +454,21 @@ export interface MeResponse {
 	} | null;
 }
 
+export interface ProjectSummary {
+	id: string;
+	name: string;
+	slug: string;
+	access?: ProjectAccess;
+	role?: ProjectRole;
+}
+
+export interface TeamSummary {
+	id: string;
+	name: string;
+	slug: string;
+	isMember: boolean;
+}
+
 export interface ApiClient {
 	signIn(email: string, password: string): Promise<{ user: UserInfo; session: string }>;
 	signUp(
@@ -404,15 +481,19 @@ export interface ApiClient {
 	/** `POST /api/auth/sign-out`: revokes the session server-side. */
 	signOut(session: string): Promise<void>;
 	getOrganizations(session: string): Promise<Array<{ id: string; name: string; slug: string }>>;
-	listProjects(
-		session: string,
-		orgId: string
-	): Promise<Array<{ id: string; name: string; slug: string; access?: string; role?: string }>>;
+	/**
+	 * The projects the caller can see. `access` and `role` are absent from an
+	 * API older than project-level access.
+	 */
+	listProjects(session: string, orgId: string): Promise<ProjectSummary[]>;
+	/** `GET …/teams`: the organization's teams; `isMember` says whether the caller is in one. */
+	listTeams(session: string, orgId: string): Promise<TeamSummary[]>;
+	/** The payload may carry `access` and `teamId` (project access at creation). */
 	createProject(
 		session: string,
 		orgId: string,
 		payload: Record<string, unknown>
-	): Promise<{ id: string }>;
+	): Promise<{ id: string; access?: ProjectAccess }>;
 	patchFiles(
 		session: string,
 		orgId: string,
@@ -429,7 +510,7 @@ export interface ApiClient {
 	): Promise<ProjectEnvironmentState[]>;
 	/**
 	 * Deletes the environment's copy of the project (its documents are kept);
-	 * session only, owner or admin. Answers `204`.
+	 * session only, maintainer role on the project. Answers `204`.
 	 */
 	removeProjectFromEnvironment(
 		session: string,
@@ -590,9 +671,15 @@ export function createApiClient(baseUrl?: string): ApiClient {
 					},
 				}
 			);
-			return response.json() as Promise<
-				Array<{ id: string; name: string; slug: string; access?: string; role?: string }>
-			>;
+			return response.json() as Promise<ProjectSummary[]>;
+		},
+
+		async listTeams(session, orgId) {
+			const response = await request(
+				`/api/organizations/${idSegment(orgId, 'organization')}/teams`,
+				{ headers: { Authorization: `Bearer ${session}` } }
+			);
+			return response.json() as Promise<TeamSummary[]>;
 		},
 
 		async createProject(session, orgId, payload) {
@@ -607,7 +694,7 @@ export function createApiClient(baseUrl?: string): ApiClient {
 					body: JSON.stringify(payload),
 				}
 			);
-			return response.json() as Promise<{ id: string }>;
+			return response.json() as Promise<{ id: string; access?: ProjectAccess }>;
 		},
 
 		async getMe(authorization, orgIdHeader) {

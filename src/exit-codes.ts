@@ -8,8 +8,7 @@
  *   - SUCCESS (0) is the default; `process.exitCode` does not need to be
  *     set explicitly when a command returns normally.
  *   - INCONSISTENT (1) is used for recoverable user errors where the
- *     current state already satisfies the request (e.g. already logged in,
- *     already linked).
+ *     current state already satisfies the request (e.g. already linked).
  */
 export const ExitCode = {
 	SUCCESS: 0,
@@ -49,6 +48,9 @@ import {
 	InvalidApiKeyError,
 	ApiKeyExpiredError,
 	ProjectOutOfScopeError,
+	ProjectNotFoundError,
+	ProjectRoleRequiredError,
+	ProjectAccessRequiresProError,
 } from './api-client.js';
 import { ManifestValidationError } from './manifest.schema.js';
 
@@ -76,7 +78,9 @@ export function errorToExitCode(err: unknown): ExitCodeValue {
 			err instanceof OrgCancelledError ||
 			err instanceof OrgPurgedError ||
 			err instanceof ThumbnailsNotAvailableError ||
-			err instanceof ProjectOutOfScopeError
+			err instanceof ProjectOutOfScopeError ||
+			err instanceof ProjectRoleRequiredError ||
+			err instanceof ProjectAccessRequiresProError
 		) {
 			return ExitCode.NOT_AUTHORIZED;
 		}
@@ -106,6 +110,7 @@ export function errorToExitCode(err: unknown): ExitCodeValue {
 		if (
 			err instanceof MissingOrgContextError ||
 			err instanceof DocumentNotFoundError ||
+			err instanceof ProjectNotFoundError ||
 			err instanceof EnvironmentNotFoundError ||
 			err instanceof UnsupportedFileTypeError ||
 			/Template .+ not found|template not found|Missing <documentId>/i.test(err.message)

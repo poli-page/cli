@@ -2,7 +2,11 @@ import { Command } from 'commander';
 import { readFile, stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import type { ServerResponse } from 'node:http';
-import type { ApiClient } from '../api-client.js';
+import {
+	ProjectNotFoundError,
+	ProjectRoleRequiredError,
+	type ApiClient,
+} from '../api-client.js';
 import { resolveCloudContext } from '../cloud-context.js';
 import { confirmLinkPrompt, type LinkTarget } from '../cloud-link.js';
 import { createFileWatcher, type FileWatcher, type FileWatcherOptions } from '../file-watcher.js';
@@ -130,7 +134,8 @@ export interface DevSession {
 	close(): Promise<void>;
 	/**
 	 * Settles once the session has stopped: resolves after `close()`,
-	 * rejects with the error that stopped it (an unresolved conflict).
+	 * rejects with the error that stopped it (an unresolved conflict, or
+	 * access to the project lost).
 	 */
 	readonly done: Promise<void>;
 }
@@ -178,6 +183,15 @@ export async function conflictPrompt(
 		},
 		{ signal: context.signal }
 	);
+}
+
+/**
+ * The project is gone or no longer this user's to edit (its access changed):
+ * every later sync would fail the same way, so the session stops with the
+ * error's message and exit code instead of retrying on every save.
+ */
+function isAccessLost(err: unknown): boolean {
+	return err instanceof ProjectNotFoundError || err instanceof ProjectRoleRequiredError;
 }
 
 /** Ctrl-C at a prompt, or the prompt cancelled by the session: stop, as Ctrl-C does. */
@@ -629,8 +643,9 @@ export async function startDevSession(
 				return;
 			}
 			if (options.signal?.aborted) return;
-			if (err instanceof UnresolvedConflictsError) {
-				// Nobody can answer: stop, and let the caller print the commands.
+			if (err instanceof UnresolvedConflictsError || isAccessLost(err)) {
+				// Nobody can answer, or no sync can succeed: stop, and let the
+				// caller print the commands or the message.
 				stopError = err;
 				void close();
 				return;
@@ -746,8 +761,9 @@ export async function startDevSession(
 	} catch (err) {
 		if (err instanceof StopRequested) {
 			stopRequested = true;
-		} else if (err instanceof UnresolvedConflictsError) {
-			// Nobody can answer: nothing was rendered, nothing is watched yet.
+		} else if (err instanceof UnresolvedConflictsError || isAccessLost(err)) {
+			// Nobody can answer, or no sync can succeed: nothing was rendered,
+			// nothing is watched yet.
 			stopped = true;
 			await server?.close();
 			emit({ type: 'stopped' });

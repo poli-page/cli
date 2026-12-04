@@ -171,7 +171,7 @@ poli init --starter getting-started my-start   # writes ./my-start
 
 Writes the whole `getting-started/` project of [`poli-page/templates`](https://github.com/poli-page/templates) (templates, mocks, `poli-page.json`, `tailwind.css`, fonts and images) into `dir` (default: `./getting-started`). The files come from the public templates repo — the same source your org's `getting-started` project was created from — nothing is downloaded from the cloud.
 
-When you are logged in, the folder is linked to the **existing** `getting-started` project of your organization (it never creates a cloud project). Linking forgets the folder's [draft bases](#draft-bases), so the first `poli dev` or `poli sync` compares the starter with that project's draft and reports each file that differs as a [conflict](#conflicts) instead of sending the starter over it. If you belong to several organizations, pass `--org <slug>` (or pick one at the prompt). Logged out, or when the organization has no `getting-started` project, the starter is written unlinked and the command tells you how to link it (`poli login`, then `poli link`).
+When you are logged in, the folder is linked to the **existing** `getting-started` project of your organization (it never creates a cloud project). Linking forgets the folder's [draft bases](#draft-bases), so the first `poli dev` or `poli sync` compares the starter with that project's draft and reports each file that differs as a [conflict](#conflicts) instead of sending the starter over it. If you belong to several organizations, pass `--org <slug>` (or pick one at the prompt). Logged out, or when the organization has no `getting-started` project, the starter is written unlinked and the command tells you how to link it (`poli login`, then `poli link`). When you are only a viewer on that project, it writes nothing and exits `5`: linking syncs the folder to the project's draft, which needs the developer role.
 
 A non-empty target directory is refused unless you pass `--force`. Then:
 
@@ -232,7 +232,7 @@ Flags:
 
 Opens your browser for the device authorization flow and stores the session token at `~/.polipage/credentials`.
 
-It first prints the API host it logs into. The browser opens only an `https` page on the API's own site (`poli.page` or a subdomain; a local page when the API is local): any other verification URL the API sends is printed, not opened, and login exits `3`. The API URL is stored in the credentials file only when you chose it: `--api-url`, your own `POLI_API_URL`, or the `apiUrl` an earlier login stored. A `poli-page.json` `cloud.apiUrl` is never stored.
+It first prints the API host it logs into. The browser opens only an `https` page on the API's own site (`poli.page` or a subdomain; a local page when the API is local): any other verification URL the API sends is printed, not opened, and login exits `3`. A login not confirmed in the browser before the device code expires exits `4`. The API URL is stored in the credentials file only when you chose it: `--api-url`, your own `POLI_API_URL`, or the `apiUrl` an earlier login stored. A `poli-page.json` `cloud.apiUrl` is never stored.
 
 #### `poli logout`
 
@@ -273,11 +273,29 @@ The organization is the one `--org <slug>` names; an unknown or empty slug fails
 
 ```bash
 poli link --org acme
+poli link --org acme --access restricted   # only you (and the owners and admins) can see it
+poli link --org acme --team design         # restricted to your team "design"
 ```
+
+| Flag               | Meaning                                                                                              |
+| ------------------ | ---------------------------------------------------------------------------------------------------- |
+| `--org <slug>`     | Organization to link to, without a prompt.                                                            |
+| `--existing`       | Link to the project of the same name if the organization already has one, without asking.            |
+| `--project <slug>` | Link to the existing project of this slug (when its slug is not the one its name gives).             |
+| `--access <mode>`  | `open` or `restricted`: the access of the project the link creates.                                   |
+| `--team <slug>`    | Restrict the project the link creates to this team, one you belong to. Implies `--access restricted`. |
+
+**Project access.** `--access` and `--team` apply only when `poli link` creates the project. Without either, no access is sent: the organization's setting for new projects applies, else the project is open to every member. A restricted project is visible only to the organization's owners and admins and to the members and teams granted access; when the created project is restricted, `poli link` adds the line `Access: restricted. Only the organization's owners and admins, and the members and teams granted access, can see it.` Restricting needs the Pro plan or above: below it, the API refuses with `PROJECT_ACCESS_REQUIRES_PRO` (exit `5`). These are refused with exit `2` before anything is written:
+
+- an `--access` other than `open` or `restricted`, or `--team` with `--access open`, before any request;
+- a `--team` that is not a team of the organization, or one you are not a member of (the message lists your teams);
+- `--access` or `--team` when the organization already has the project: link without them, then change its access in the dashboard (project Access tab).
+
+A project you can see may be one you are only a viewer on: linking syncs the folder to its draft, which needs the developer role, so `poli link` refuses it with exit `5` and writes nothing. A restricted project you cannot see is not listed, so `poli link` tries to create one of the same slug and the API refuses it: the command says the project may exist without being visible to you, and exits `3`. Ask an owner or admin of the organization for access, or rename the project (`project.name` in `poli-page.json`).
 
 When the organization already has a project whose slug is the one `project.name` gives (say, a teammate's), `poli link` links to it instead of creating one. Its draft is someone's work, so it first names the project and organization and asks; a no leaves the folder unlinked (exit `1`). When it cannot ask (stdin or stdout not a TTY, e.g. its output piped), it refuses with exit `2` and writes nothing, unless you pass `--existing`, which links to that project without asking. In a script, pass both: `poli link --org <slug> --existing`. `poli init --starter` is not affected: it links only to the organization's existing starter project. Linking to an existing project sends nothing: the first `poli dev` or `poli sync` compares the folder with its draft, sends only the files the draft does not have, and reports each file that differs as a [conflict](#conflicts).
 
-The slug `project.name` gives is the API's: accents dropped, lowercase letters and digits, every run of anything else one `-` (`Société Générale` gives `societe-generale`). For a project whose slug is not that one, name it: `poli link --org <slug> --project <project-slug>` links to that existing project without asking and never creates one. A slug that is none of the organization's projects you can see exits `2`; a project you can only view exits `5`.
+The slug `project.name` gives is the API's: accents dropped, lowercase letters and digits, every run of anything else one `-` (`Société Générale` gives `societe-generale`). For a project whose slug is not that one, name it: `poli link --org <slug> --project <project-slug>` links to that existing project without asking and never creates one. A slug that is none of the organization's projects you can see exits `2`; a project you are a viewer on exits `5`.
 
 The new cloud project is created from the files [`poli publish`](#poli-publish) would send (regular files only, never a symlink), restricted to the templates and mocks the manifest names, `tailwind.css`, the image files under `assets/images/` and `assets/icons/` and the font files under `assets/fonts/`; partials and other files reach the project on the first sync or publish. A template or mock file the manifest names that is not in that set (missing, symlinked, outside `templates/<name>/`, or under a `node_modules`, `.git`, `output`, `dist` or `.poli` folder, e.g. a template named `output`) fails the link before the project is created.
 
@@ -303,7 +321,7 @@ Syncs each save to the cloud draft, with no server, no browser and no render: [`
 poli dev --no-preview
 ```
 
-It syncs the same file set as [`poli publish`](#poli-publish), each file with its encoding (`base64` for assets, `utf8` otherwise), 300 ms after the last save. A file whose name some systems cannot hold (`:`, a reserved name such as `con`, a name ending in `.` or a space) is named once and never sent nor deleted. Network errors are retried with an exponential backoff (1s up to 30s), `503 ORGANIZATION_MIGRATING` after 5 seconds; other errors are shown and the next save retries.
+It syncs the same file set as [`poli publish`](#poli-publish), each file with its encoding (`base64` for assets, `utf8` otherwise), 300 ms after the last save. A file whose name some systems cannot hold (`:`, a reserved name such as `con`, a name ending in `.` or a space) is named once and never sent nor deleted. Network errors are retried with an exponential backoff (1s up to 30s), `503 ORGANIZATION_MIGRATING` after 5 seconds; other errors are shown and the next save retries. A sync answered `PROJECT_NOT_FOUND` (the project was deleted, or restricted without you) or `PROJECT_ROLE_REQUIRED` (your role on it was lowered) stops the command with that message, exit `2` or `5`, instead of failing on every save.
 
 #### `poli sync`
 
@@ -409,7 +427,9 @@ Notes:
   sent over the draft, and each file that differs is a [conflict](#conflicts).
 - Failures are surfaced, not fatal: a render that errors, a rejected sync, a
   broken `poli-page.json`, or a dropped connection leave the server up and the
-  page serving.
+  page serving. Losing access to the project is the exception: a sync answered
+  `PROJECT_NOT_FOUND` or `PROJECT_ROLE_REQUIRED` stops `poli dev` with that
+  message (exit `2` or `5`), since no later sync could succeed.
 - `Ctrl-C` (or `SIGTERM`) closes the watcher, every SSE connection, and the
   port.
 
@@ -435,7 +455,7 @@ poli publish --env live --yes      # protected environment, no prompt (scripts)
 - **Environment names** are 1-20 characters: lowercase letters, digits and single inner hyphens, starting with a letter. A name that breaks this rule is refused before any call (exit `2`). An environment that does not exist in the organization is refused with the list of the ones that do (exit `2`).
 - **The bundle** is the project file set: `poli-page.json`, `tailwind.css`, the `.html`, `.json` and `.css` files under `templates/<slug>/`, the `.html` files under `partials/`, the `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp` and `.svg` files under `assets/images/` and `assets/icons/` (the image types the engine renders), and the `.woff2`, `.woff`, `.ttf` and `.otf` files under `assets/fonts/`, extensions in any letter case. Anything else (`.gitignore`, `README.md`, `*.log`, `.DS_Store`) is left out, a file of another type under `assets/images/` or `assets/icons/` with a warning that names it (but not `.gitkeep`, `.keep`, `.DS_Store`, `Thumbs.db` or `desktop.ini`), and so is every `node_modules/`, `.git/`, `output/`, `dist/` and `.poli/` directory at any depth. Assets are sent base64-encoded, every other file as UTF-8. A bundle over 5 MiB, or a message over 500 characters, is refused before any call (exit `2`).
 - **Limits.** Only `poli-page.json`, `tailwind.css`, `templates/`, `partials/` and `assets/` are walked, and every file's size is checked before any is read. A file over 4 MiB, more than 1000 files, or files adding up to more than 5 MiB fail the command before any call, naming the file or the limit (exit `2`); nothing is sent. These are the API's limits, and `poli link`, `poli dev` and `poli sync` apply them too.
-- **Protected environments** (`live` by default) accept a publish from an owner or an admin only. In a terminal, `poli publish` asks for confirmation first; without a TTY it needs `--yes`. `CI=true` does not stand in for `--yes`. Without the role, the API refuses with `ENVIRONMENT_PROTECTED` (exit `5`).
+- **Protected environments** (`live` by default) accept a publish only with the maintainer role on the project: an owner or admin of the organization, or a member with maintainer access on the project. In a terminal, `poli publish` asks for confirmation first; without a TTY it needs `--yes`. `CI=true` does not stand in for `--yes`. Without the role, the API refuses with `ENVIRONMENT_PROTECTED` (exit `5`).
 - **With a service key** (`POLI_PAGE_API_KEY`; the key wins over a `poli login` session when both are there): the CLI calls `GET /v1/me`, then publishes to the manifest's `cloud.projectSlug` with no organization header, since the key carries its organization. `--env` must name the key's own environment, or the publish is refused before any upload, naming it (exit `2`). When the manifest has a `cloud.orgId`, the key must belong to that organization (the one `GET /v1/me` names), or the publish is refused before any upload, naming both organizations (exit `2`): the key would otherwise publish to a project of the same slug in its own organization. A standard key is refused with "Standard API keys can only render. Use a service key or `poli login`." (exit `5`); with a session stored, the standard-key, `--env` and organization refusals all say to unset `POLI_PAGE_API_KEY` to use the session instead. There is no prompt and no environment check on the CLI side: the API applies the protected-environment rule, and a service key without the `admin` role gets `ENVIRONMENT_PROTECTED` (exit `5`).
 - **One publish at a time** per project and environment: while one runs, a second gets `PUBLISH_IN_PROGRESS` (exit `3`). It is not retried; run it again once the first one is done.
 
@@ -470,7 +490,7 @@ Outside a linked folder, or with `--org` naming another organization, it lists t
 
 #### `poli env remove-project <environment>`
 
-Removes the linked project from an environment: the environment's copy of the project is deleted, and the documents rendered from it are kept. The draft and the other environments are untouched, nothing is written to the publish log, and renders of the project in that environment then get `PROJECT_NOT_IN_ENVIRONMENT` until a later `poli publish --env <environment>` adds it back. Only an owner or an admin of the organization can do it, in every environment.
+Removes the linked project from an environment: the environment's copy of the project is deleted, and the documents rendered from it are kept. The draft and the other environments are untouched, nothing is written to the publish log, and renders of the project in that environment then get `PROJECT_NOT_IN_ENVIRONMENT` until a later `poli publish --env <environment>` adds it back. It needs the maintainer role on the project: an owner or admin of the organization, or a member with maintainer access on the project, in every environment.
 
 ```bash
 poli env remove-project staging          # asks you to type the project slug
@@ -483,7 +503,7 @@ poli env remove-project staging --yes    # scripts: no prompt
 | `--json`    | Print `{ org, project, environment }` (also the default when stdout is not a TTY). |
 
 - **Confirmation.** In a terminal, you type the project slug (`cloud.projectSlug` in `poli-page.json`); anything else aborts and nothing is sent. Without a TTY the command needs `--yes` and otherwise exits `2`; `CI=true` does not stand in for `--yes` here.
-- **Errors.** A developer gets `INSUFFICIENT_ROLE` (exit `5`, owner or admin required). A project that is not published in the environment (`PROJECT_NOT_IN_ENVIRONMENT`) or an environment the organization does not have (`ENVIRONMENT_NOT_FOUND`) exits `2`. While a publish or another removal of the same project and environment runs (`PUBLISH_IN_PROGRESS`), while the project is being transferred (`TRANSFER_IN_PROGRESS`), or when the environment is read-only (`ENVIRONMENT_READ_ONLY`), it exits `3`.
+- **Errors.** Without the maintainer role on the project, the API answers `PROJECT_ROLE_REQUIRED` (exit `5`, maintainer role required). A project that does not exist or that you cannot access (`PROJECT_NOT_FOUND`) exits `2`. A project that is not published in the environment (`PROJECT_NOT_IN_ENVIRONMENT`) or an environment the organization does not have (`ENVIRONMENT_NOT_FOUND`) exits `2`. While a publish or another removal of the same project and environment runs (`PUBLISH_IN_PROGRESS`), while the project is being transferred (`TRANSFER_IN_PROGRESS`), or when the environment is read-only (`ENVIRONMENT_READ_ONLY`), it exits `3`.
 
 ### Render
 
@@ -679,11 +699,11 @@ Imperative commands (`init` without `--starter`, `new`, `link`, `unlink`, `logou
 | Code | Meaning                                                                                                |
 | ---- | ------------------------------------------------------------------------------------------------------ |
 | `0`  | Success                                                                                                |
-| `1`  | Recoverable inconsistency (already logged in, already linked)                                          |
-| `2`  | Invalid usage (bad args, template not found, project not published in that environment, non-TTY context where TTY is required) |
+| `1`  | Recoverable inconsistency (already linked)                                                             |
+| `2`  | Invalid usage (bad args, template not found, project not published in that environment, `PROJECT_NOT_FOUND`, non-TTY context where TTY is required) |
 | `3`  | Network / API error (timeout, 5xx, unspecified 4xx)                                                    |
-| `4`  | Not authenticated: run `poli login` or set `POLI_PAGE_API_KEY`; or the API answered `MISSING_API_KEY`, `INVALID_API_KEY` or `API_KEY_EXPIRED` |
-| `5`  | Not authorized (insufficient role, protected environment, `PROJECT_OUT_OF_SCOPE`, `THUMBNAILS_NOT_AVAILABLE`) |
+| `4`  | Not authenticated: run `poli login` or set `POLI_PAGE_API_KEY`; or the API answered `MISSING_API_KEY`, `INVALID_API_KEY` or `API_KEY_EXPIRED`; or `poli login` timed out |
+| `5`  | Not authorized (insufficient role, protected environment, `PROJECT_OUT_OF_SCOPE`, `PROJECT_ROLE_REQUIRED`, `PROJECT_ACCESS_REQUIRES_PRO`, `THUMBNAILS_NOT_AVAILABLE`) |
 | `6`  | Invalid local state (no project, invalid `poli-page.json`, project not linked, empty folder where required) |
 | `7`  | Conflict: files changed both here and in the cloud draft, not settled (see [conflicts](#conflicts))     |
 
@@ -812,6 +832,26 @@ The key passed its expiry date (`API_KEY_EXPIRED`). Create a new key on the dash
 
 The key is limited to some projects and this folder's project is not one of them (`PROJECT_OUT_OF_SCOPE`). Use a key that includes the project, or create one on the dashboard's API keys page. Exit code `5`.
 
+### `Project not found: it does not exist in this organization, or it is restricted and you have no access to it...`
+
+The API answered `PROJECT_NOT_FOUND`: the project does not exist, or it is restricted and you are not among the members and teams granted access. Check the project slug, or ask an owner or admin of the organization for access. In a linked folder whose project was deleted, run `poli unlink`, then `poli link`. `poli dev` stops on it instead of failing on every save. Exit code `2`.
+
+### `Your role on this project is too low: this needs the <role> role...`
+
+The API answered `PROJECT_ROLE_REQUIRED`: on a restricted project, the grants decide what you can do (`viewer` renders and reads documents, `developer` syncs the draft and publishes into unprotected environments, `maintainer` also publishes into protected environments and removes the project from an environment). Ask a maintainer of the project, or an owner or admin of the organization, to grant you the role the message names. `poli dev` stops on it instead of failing on every save. Exit code `5`.
+
+### `Restricting a project needs the Pro plan or above...`
+
+The API answered `PROJECT_ACCESS_REQUIRES_PRO` to `poli link --access restricted` or `--team`. Link without them, or upgrade the organization in the dashboard (Billing). Exit code `5`.
+
+### `You are a viewer on "<org>/<project>": linking syncs this folder to its draft, which needs the developer role...`
+
+`poli link` or `poli init --starter` found the project, but you are only a viewer on it. Nothing was written. Ask a maintainer of the project, or an owner or admin of the organization, for the developer role. Exit code `5`.
+
+### `Organization "<org>" already has a project "<slug>" that you cannot see: it is restricted...`
+
+`poli link` saw no project of that slug, so it tried to create one, and the API answered `SLUG_ALREADY_EXISTS`: the project exists, restricted, and you have no access to it. Ask an owner or admin of the organization for access, or rename the project (`project.name` in `poli-page.json`) and run `poli link` again. Exit code `3`.
+
 ### `This folder isn't linked to a cloud project. Run \`poli link\` first.`
 
 You're in session mode and the local manifest has no `cloud:` block. Either run `poli link`, or switch to api-key mode with `POLI_PAGE_API_KEY=pp_<environment>_…` (which carries the org context implicitly). Exit code `6`.
@@ -842,7 +882,7 @@ The API renders the draft for a `poli login` session only. The CLI refuses a dra
 
 ### `Environment "<env>" is protected...` (`403 ENVIRONMENT_PROTECTED`)
 
-`poli publish --env <env>` to a protected environment (`live` by default) by someone who is not an owner or admin of the organization, or with a service key without the `admin` role. Ask an owner or admin to publish, or use an `admin` service key. Exit code `5`.
+`poli publish --env <env>` to a protected environment (`live` by default) by someone without the maintainer role on the project (owners and admins of the organization have it, members only when granted maintainer access to the project), or with a service key without the `admin` role. Ask a maintainer of the project to publish, or use an `admin` service key. Exit code `5`.
 
 Without a terminal, `Environment "<env>" is protected. Pass --yes to publish to it without a prompt.` means the confirmation could not be asked: pass `--yes` (`CI=true` does not count as `--yes`). Exit code `2`.
 

@@ -17,6 +17,9 @@ import {
 	ApiKeyExpiredError,
 	ProjectOutOfScopeError,
 	DraftConflictError,
+	ProjectNotFoundError,
+	ProjectRoleRequiredError,
+	ProjectAccessRequiresProError,
 } from '../src/api-client.js';
 
 describe('ExitCode constants (cli-spec §1.2)', () => {
@@ -110,6 +113,15 @@ describe('errorToExitCode', () => {
 		],
 	])('maps %s by its type, not its message text', (_name, err, exit) => {
 		expect(errorToExitCode(err)).toBe(exit);
+	});
+
+	it('PROJECT_NOT_FOUND exits 2', () => {
+		expect(errorToExitCode(new ProjectNotFoundError())).toBe(ExitCode.INVALID_USAGE);
+	});
+
+	it('PROJECT_ROLE_REQUIRED and PROJECT_ACCESS_REQUIRES_PRO exit 5', () => {
+		expect(errorToExitCode(new ProjectRoleRequiredError())).toBe(ExitCode.NOT_AUTHORIZED);
+		expect(errorToExitCode(new ProjectAccessRequiresProError())).toBe(ExitCode.NOT_AUTHORIZED);
 	});
 
 	it('returns NOT_AUTHORIZED (5) for InsufficientRoleError', () => {

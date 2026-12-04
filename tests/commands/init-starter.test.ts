@@ -8,6 +8,7 @@ import { writeCredentials } from '../../src/credentials.js';
 import { isLinkConfirmed } from '../../src/cloud-link.js';
 import { readBases, writeBases } from '../../src/draft-bases.js';
 import { MANIFEST_FILENAME } from '../../src/constants.js';
+import { errorToExitCode } from '../../src/exit-codes.js';
 import type { ApiClient } from '../../src/api-client.js';
 import type { Fetcher } from '../../src/template-importer.js';
 import { createFakeApiClient } from '../helpers/fake-api-client.js';
@@ -62,7 +63,7 @@ function makeFetcher(requested: string[], extraFiles: Record<string, string> = {
 // Only the two read routes the link step needs; any other API call
 // (pull, download, create…) fails the test.
 function makeClient(
-	projects: Array<{ id: string; name: string; slug: string }>,
+	projects: Array<{ id: string; name: string; slug: string; access?: string; role?: string }>,
 	orgs = [{ id: '0e89d99e-1516-4b48-baa1-f49e660ad1c1', name: 'Acme', slug: 'acme' }],
 	calls: string[] = []
 ): ApiClient {
@@ -275,6 +276,31 @@ describe('poli init --starter', () => {
 		const manifest = await readWrittenManifest(result.projectDir);
 		expect(manifest.cloud).toBeUndefined();
 		expect(manifest.project.version).toBeUndefined();
+	});
+
+	it('init --starter refuses a viewer getting-started project', async () => {
+		await login();
+		const err = await executeInitStarter('getting-started', undefined, {
+			cwd: tempDir,
+			homeDir: fakeHome,
+			fetcher: makeFetcher([]),
+			apiClient: makeClient([
+				{
+					id: '886313e1-3b8a-4372-9b90-0c9aee199e5d',
+					name: 'Getting started',
+					slug: 'getting-started',
+					access: 'restricted',
+					role: 'viewer',
+				},
+			]),
+		}).catch((e: unknown) => e);
+
+		expect((err as Error).message).toBe(
+			'You are a viewer on "acme/getting-started": linking syncs this folder to its draft, which needs the developer role. Ask a maintainer of the project, or an owner or admin of the organization, for it.'
+		);
+		expect(errorToExitCode(err)).toBe(5);
+		// Refused before the first write: no folder, so nothing is left linked.
+		await expect(stat(join(tempDir, 'getting-started'))).rejects.toThrow();
 	});
 
 	it('uses --org when the user belongs to several organizations', async () => {

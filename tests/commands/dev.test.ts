@@ -30,8 +30,11 @@ import {
 	type FakeDraft,
 } from '../helpers/fake-draft.js';
 import { MANIFEST_FILENAME } from '../../src/constants.js';
+import { errorToExitCode } from '../../src/exit-codes.js';
 import {
 	ApiError,
+	ProjectNotFoundError,
+	ProjectRoleRequiredError,
 	UnsupportedFileTypeError,
 	type ApiClient,
 	type PatchFilesBody,
@@ -1310,6 +1313,162 @@ describe('poli dev', () => {
 					expect(errors.join('\n')).toContain('--no-preview');
 				}
 			);
+		});
+	});
+
+	describe('access to the project lost', () => {
+		async function runUntilAccessLost(
+			lost: Error,
+			preview: boolean
+		): Promise<{ err: unknown; watcherClosed: boolean; syncCalls: number; events: DevEvent[] }> {
+			await setupTemplate(projectDir, 'invoice');
+			const { factory, getController } = createManualWatcherFactory();
+			const controller = new AbortController();
+			const events: DevEvent[] = [];
+			let syncCalls = 0;
+			let losing = false;
+			const run = executeDev(undefined, {
+				cwd: projectDir,
+				homeDir: fakeHome,
+				port: 0,
+				open: false,
+				preview,
+				apiClient: makeStubClient({
+					patchImpl: async () => {
+						syncCalls += 1;
+						if (losing) throw lost;
+						return { syncedAt: '2026-09-01T10:00:00.000Z' };
+					},
+				}),
+				watcherFactory: factory,
+				signal: controller.signal,
+				onEvent: (e) => events.push(e),
+			}).then(
+				() => undefined,
+				(e: unknown) => e
+			);
+			try {
+				await waitFor(() => getController() !== null, 'the watcher');
+				losing = true;
+				await writeFile(join(projectDir, 'templates', 'invoice', 'invoice.html'), 'x');
+				getController().emit(['templates/invoice/invoice.html']);
+				const err = await run;
+				return { err, watcherClosed: getController().closed, syncCalls, events };
+			} finally {
+				controller.abort();
+			}
+		}
+
+		it('stops and exits 2 on PROJECT_NOT_FOUND', async () => {
+			const { err, watcherClosed, syncCalls, events } = await runUntilAccessLost(
+				new ProjectNotFoundError(),
+				false
+			);
+
+			expect(err).toBeInstanceOf(ProjectNotFoundError);
+			expect(errorToExitCode(err)).toBe(2);
+			expect(watcherClosed).toBe(true);
+			// No retry: one start-up sync, one failed sync.
+			expect(syncCalls).toBe(2);
+			expect(events.at(-1)).toEqual({ type: 'stopped' });
+		});
+
+		it('stops and exits 5 on PROJECT_ROLE_REQUIRED', async () => {
+			const { err, watcherClosed } = await runUntilAccessLost(
+				new ProjectRoleRequiredError(),
+				false
+			);
+
+			expect(err).toBeInstanceOf(ProjectRoleRequiredError);
+			expect(errorToExitCode(err)).toBe(5);
+			expect(watcherClosed).toBe(true);
+		});
+
+		it('stops on PROJECT_ROLE_REQUIRED during a sync', async () => {
+			const { err, watcherClosed } = await runUntilAccessLost(
+				new ProjectRoleRequiredError(),
+				true
+			);
+
+			expect(err).toBeInstanceOf(ProjectRoleRequiredError);
+			expect(watcherClosed).toBe(true);
+		});
+
+		it('stops at start-up when the first sync loses access, before rendering or watching', async () => {
+			await setupTemplate(projectDir, 'invoice');
+			const draftCalls: RenderCall[] = [];
+			const watcherFactory = vi.fn();
+			const events: DevEvent[] = [];
+
+			const err = await start(undefined, {
+				apiClient: makeStubClient({
+					draftCalls,
+					patchImpl: async () => {
+						throw new ProjectNotFoundError();
+					},
+				}),
+				watcherFactory,
+				onEvent: (e) => events.push(e),
+			}).catch((e: unknown) => e);
+
+			expect(err).toBeInstanceOf(ProjectNotFoundError);
+			expect(draftCalls).toEqual([]);
+			expect(watcherFactory).not.toHaveBeenCalled();
+			expect(events.at(-1)).toEqual({ type: 'stopped' });
+		});
+
+		it('the command prints the message and exits with its code', async () => {
+			await setupTemplate(projectDir, 'invoice');
+			stubHome(fakeHome);
+			vi.stubEnv('POLI_API_URL', 'https://api.poli.page');
+			const errors: string[] = [];
+			const spyErr = vi.spyOn(console, 'error').mockImplementation((msg: unknown) => {
+				errors.push(String(msg));
+			});
+			const spyLog = vi.spyOn(console, 'log').mockImplementation(() => {});
+			const cwd = vi.spyOn(process, 'cwd').mockReturnValue(projectDir);
+			const savedExit = process.exitCode;
+			vi.stubGlobal(
+				'fetch',
+				vi.fn(async (url: string) => {
+					const json = (status: number, body: unknown) =>
+						new Response(JSON.stringify(body), {
+							status,
+							headers: { 'Content-Type': 'application/json' },
+						});
+					if (url.endsWith('/api/organizations')) {
+						return json(200, [
+							{ id: '0e89d99e-1516-4b48-baa1-f49e660ad1c1', name: 'Acme', slug: 'acme' },
+						]);
+					}
+					if (url.endsWith('/projects')) {
+						return json(200, [
+							{ id: '8274f64d-4ea2-4f96-b596-5727a7b17268', name: 'Demo', slug: 'demo' },
+						]);
+					}
+					return json(403, {
+						error: 'PROJECT_ROLE_REQUIRED',
+						requiredRole: 'developer',
+						requestId: 'r',
+					});
+				})
+			);
+			try {
+				process.exitCode = undefined;
+				await createProgram().parseAsync(['dev', '--no-preview'], { from: 'user' });
+
+				expect(process.exitCode).toBe(5);
+				expect(errors.join('\n')).toContain(
+					'Your role on this project is too low: this needs the developer role.'
+				);
+			} finally {
+				process.exitCode = savedExit;
+				vi.unstubAllEnvs();
+				vi.unstubAllGlobals();
+				spyErr.mockRestore();
+				spyLog.mockRestore();
+				cwd.mockRestore();
+			}
 		});
 	});
 

@@ -2,7 +2,12 @@ import { Command } from 'commander';
 import { readProjectManifest, readProjectManifestJson, writeManifest } from '../manifest.js';
 import { parseManifestWithoutCloud } from '../manifest.schema.js';
 import { getSessionToken, readCredentials, sessionFor } from '../credentials.js';
-import { createApiClient, type ApiClient } from '../api-client.js';
+import {
+	ApiError,
+	createApiClient,
+	type ApiClient,
+	type ProjectAccess,
+} from '../api-client.js';
 import { collectProjectPayload } from '../project-loader.js';
 import { listProjectFiles } from '../project-sync.js';
 import {
@@ -31,11 +36,56 @@ export interface LinkOptions {
 	project?: string;
 	/** Asks before linking to a project of the same slug; absent when nobody can answer. */
 	confirmExisting?: (target: LinkTarget) => Promise<boolean>;
+	/**
+	 * The access of the project the link creates (`--access`, implied
+	 * `restricted` by `--team`). Absent, no `access` is sent: the
+	 * organization's setting applies, else open. Refused on an existing project.
+	 */
+	access?: ProjectAccess;
+	/** The team to restrict the created project to (`--team`): one the user belongs to. */
+	teamSlug?: string;
 }
 
-/** Linking a project the user can see but not change. */
-export class LinkNotAllowedError extends Error {
+/**
+ * A project where the user is a viewer: linking syncs the folder to its
+ * draft, which a viewer can neither read nor write. Exits 5.
+ */
+export class ViewerOnlyProjectError extends Error {
 	readonly exitCode = ExitCode.NOT_AUTHORIZED;
+
+	constructor(orgSlug: string, projectSlug: string) {
+		super(
+			`You are a viewer on "${oneLine(orgSlug)}/${oneLine(projectSlug)}": linking syncs this folder to its draft, which needs the developer role. Ask a maintainer of the project, or an owner or admin of the organization, for it.`
+		);
+	}
+}
+
+/**
+ * `--access` and `--team` as given on the command line, checked before any
+ * request: `--team` implies `--access restricted`. Throws a `UsageError`.
+ */
+export function parseAccessFlags(opts: { access?: string; team?: string }): {
+	access?: ProjectAccess;
+	teamSlug?: string;
+} {
+	if (opts.access !== undefined && opts.access !== 'open' && opts.access !== 'restricted') {
+		throw new UsageError('`--access` must be `open` or `restricted`.');
+	}
+	if (opts.team === undefined) {
+		return opts.access === undefined ? {} : { access: opts.access };
+	}
+	if (opts.access === 'open') {
+		throw new UsageError('`--team` needs `--access restricted`, or no `--access`.');
+	}
+	return { access: 'restricted', teamSlug: opts.team };
+}
+
+export interface LinkResult {
+	projectId: string;
+	/** The link created the project (none of that slug existed). */
+	created: boolean;
+	/** The created project's access, as the API answered it; absent for an existing project. */
+	access?: ProjectAccess;
 }
 
 export interface Organization {
@@ -68,7 +118,7 @@ export async function promptForOrganization(
 	});
 }
 
-export async function executeLink(options: LinkOptions): Promise<void> {
+export async function executeLink(options: LinkOptions): Promise<LinkResult> {
 	const cwd = options.cwd ?? process.cwd();
 	const client = options.apiClient ?? createApiClient();
 	const session = await getSessionToken(options.homeDir);
@@ -97,12 +147,17 @@ export async function executeLink(options: LinkOptions): Promise<void> {
 		);
 	}
 	if (existing?.role === 'viewer') {
-		throw new LinkNotAllowedError(
-			`You can only view "${oneLine(org.slug)}/${oneLine(existing.slug)}": linking needs edit access to the project.`
+		throw new ViewerOnlyProjectError(org.slug, existing.slug);
+	}
+	const accessRequested = options.access !== undefined || options.teamSlug !== undefined;
+	if (existing && accessRequested) {
+		// Linking would leave a project the user believes restricted as it is.
+		throw new UsageError(
+			`Organization "${oneLine(org.slug)}" already has a project "${oneLine(existing.slug)}": \`--access\` and \`--team\` apply only when \`poli link\` creates the project. Link without them, then change its access in the dashboard (project Access tab).`
 		);
 	}
 
-	let projectId: string;
+	let result: LinkResult;
 	if (existing) {
 		// Another project of that slug is someone's draft: the user says it is
 		// this folder's (`--existing`, `--project`, or asked) before it is linked.
@@ -117,15 +172,45 @@ export async function executeLink(options: LinkOptions): Promise<void> {
 				throw new Error('Link cancelled: the folder was left unlinked.');
 			}
 		}
-		projectId = existing.id;
+		result = { projectId: existing.id, created: false };
 	} else {
+		// Without a flag, no access field: the organization's setting applies.
+		const access: Record<string, unknown> = {};
+		if (options.access !== undefined) access.access = options.access;
+		if (options.teamSlug !== undefined) {
+			access.teamId = await resolveTeamId(client, session, org, options.teamSlug);
+		}
 		// The API expects the full project bundle (manifest + templates +
 		// optional images + tailwind).
 		// The server derives the slug from `manifest.project.name`.
 		const payload = await collectProjectPayload(cwd, manifest);
-		const created = await client.createProject(session, org.id, payload);
-		projectId = created.id;
+		let created: Awaited<ReturnType<ApiClient['createProject']>>;
+		try {
+			created = await client.createProject(session, org.id, { ...payload, ...access });
+		} catch (err) {
+			// The list showed no project of this slug, so the one that has it is
+			// restricted and hidden from the user: "already exists" would point
+			// to a project they cannot find.
+			if (err instanceof ApiError && err.code === 'SLUG_ALREADY_EXISTS') {
+				throw new ApiError(
+					err.code,
+					err.httpStatus,
+					`Organization "${oneLine(org.slug)}" already has a project "${oneLine(projectSlug)}" that you cannot see: it is restricted. Ask an owner or admin of the organization for access, or rename the project (\`project.name\` in poli-page.json) and run \`poli link\` again.`,
+					err.retryAfter,
+					err.body
+				);
+			}
+			throw err;
+		}
+		result = {
+			projectId: created.id,
+			created: true,
+			...(created.access === 'open' || created.access === 'restricted'
+				? { access: created.access }
+				: {}),
+		};
 	}
+	const projectId = result.projectId;
 
 	manifest.cloud = {
 		orgSlug: options.orgSlug,
@@ -142,6 +227,31 @@ export async function executeLink(options: LinkOptions): Promise<void> {
 	await writeManifest(cwd, manifest);
 	// The user chose this link: `poli dev` syncs it without asking.
 	await recordLink(cwd, projectId, options.homeDir);
+	return result;
+}
+
+/** The id of the team `--team` names, which must be one the user belongs to. */
+async function resolveTeamId(
+	client: ApiClient,
+	session: string,
+	org: Organization,
+	teamSlug: string
+): Promise<string> {
+	const teams = await client.listTeams(session, org.id);
+	const yours = teams.filter((t) => t.isMember).map((t) => oneLine(t.slug));
+	const yoursText = yours.join(', ') || 'none';
+	const team = teams.find((t) => t.slug === teamSlug);
+	if (!team) {
+		throw new UsageError(
+			`Team "${oneLine(teamSlug)}" not found in "${oneLine(org.slug)}". Your teams: ${yoursText}.`
+		);
+	}
+	if (!team.isMember) {
+		throw new UsageError(
+			`You are not a member of team "${oneLine(teamSlug)}": a project can be restricted only to a team you belong to. Your teams: ${yoursText}.`
+		);
+	}
+	return team.id;
 }
 
 export interface UnlinkOptions {
@@ -179,73 +289,97 @@ export function registerLinkCommands(program: Command) {
 			'--project <slug>',
 			'Link to the existing project of this slug (when its slug is not the one its name gives)'
 		)
-		.action(async (opts: { org?: string; existing?: boolean; project?: string }) => {
-			const { default: chalk } = await import('chalk');
-			const { default: ora } = await import('ora');
+		.option(
+			'--access <mode>',
+			'Access of the project the link creates: open or restricted (default: the organization setting)'
+		)
+		.option(
+			'--team <slug>',
+			'Restrict the project the link creates to this team of yours (implies --access restricted)'
+		)
+		.action(
+			async (opts: {
+				org?: string;
+				existing?: boolean;
+				project?: string;
+				access?: string;
+				team?: string;
+			}) => {
+				const { default: chalk } = await import('chalk');
+				const { default: ora } = await import('ora');
 
-			let spinner: ReturnType<typeof ora> | undefined;
-			try {
-				const credentials = await readCredentials();
-				if (!credentials) {
-					console.error(chalk.red('Not logged in. Run "poli login" first.'));
-					process.exitCode = ExitCode.NOT_AUTHENTICATED;
-					return;
-				}
-
-				const client = createApiClient();
-				const orgs = await client.getOrganizations(sessionFor(credentials));
-
-				if (orgs.length === 0) {
-					console.error(
-						chalk.red('No organizations found. Create one via the dashboard first.')
-					);
-					process.exitCode = ExitCode.INVALID_LOCAL_STATE;
-					return;
-				}
-
-				const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY);
-				let orgSlug = opts.org;
-				if (orgSlug !== undefined) {
-					try {
-						findOrganization(orgs, orgSlug);
-					} catch (err) {
-						throw new UsageError((err as Error).message);
+				let spinner: ReturnType<typeof ora> | undefined;
+				try {
+					// Refused before any request.
+					const accessFlags = parseAccessFlags(opts);
+					const credentials = await readCredentials();
+					if (!credentials) {
+						console.error(chalk.red('Not logged in. Run "poli login" first.'));
+						process.exitCode = ExitCode.NOT_AUTHENTICATED;
+						return;
 					}
-				} else {
-					if (orgs.length === 1) orgSlug = orgs[0].slug;
-					else if (interactive) orgSlug = await promptForOrganization(orgs);
-					else {
-						const slugs = orgs.map((o) => oneLine(o.slug)).join(', ');
-						throw new UsageError(
-							`You belong to several organizations (${slugs}). Pass \`--org <slug>\` to choose one.`
+
+					const client = createApiClient();
+					const orgs = await client.getOrganizations(sessionFor(credentials));
+
+					if (orgs.length === 0) {
+						console.error(
+							chalk.red('No organizations found. Create one via the dashboard first.')
+						);
+						process.exitCode = ExitCode.INVALID_LOCAL_STATE;
+						return;
+					}
+
+					const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY);
+					let orgSlug = opts.org;
+					if (orgSlug !== undefined) {
+						try {
+							findOrganization(orgs, orgSlug);
+						} catch (err) {
+							throw new UsageError((err as Error).message);
+						}
+					} else {
+						if (orgs.length === 1) orgSlug = orgs[0].slug;
+						else if (interactive) orgSlug = await promptForOrganization(orgs);
+						else {
+							const slugs = orgs.map((o) => oneLine(o.slug)).join(', ');
+							throw new UsageError(
+								`You belong to several organizations (${slugs}). Pass \`--org <slug>\` to choose one.`
+							);
+						}
+					}
+
+					spinner = ora('Linking project...').start();
+					const linked = await executeLink({
+						orgSlug,
+						apiClient: client,
+						existing: opts.existing,
+						project: opts.project,
+						...accessFlags,
+						confirmExisting: interactive
+							? (target) => {
+									spinner?.stop();
+									return confirmExistingProjectPrompt(target);
+								}
+							: undefined,
+					});
+					spinner.succeed(chalk.green(`Project linked to ${oneLine(orgSlug)}`));
+					if (linked.created && linked.access === 'restricted') {
+						console.log(
+							"Access: restricted. Only the organization's owners and admins, and the members and teams granted access, can see it."
 						);
 					}
+				} catch (error) {
+					const msg = error instanceof Error ? error.message : 'Link failed';
+					if (spinner) {
+						spinner.fail(chalk.red(msg));
+					} else {
+						console.error(chalk.red(msg));
+					}
+					process.exitCode = errorToExitCode(error);
 				}
-
-				spinner = ora('Linking project...').start();
-				await executeLink({
-					orgSlug,
-					apiClient: client,
-					existing: opts.existing,
-					project: opts.project,
-					confirmExisting: interactive
-						? (target) => {
-								spinner?.stop();
-								return confirmExistingProjectPrompt(target);
-							}
-						: undefined,
-				});
-				spinner.succeed(chalk.green(`Project linked to ${oneLine(orgSlug)}`));
-			} catch (error) {
-				const msg = error instanceof Error ? error.message : 'Link failed';
-				if (spinner) {
-					spinner.fail(chalk.red(msg));
-				} else {
-					console.error(chalk.red(msg));
-				}
-				process.exitCode = errorToExitCode(error);
 			}
-		});
+		);
 
 	program
 		.command('unlink')

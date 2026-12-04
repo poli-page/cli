@@ -543,4 +543,69 @@ describe('poli link choosing the organization', () => {
 		expect(process.exitCode).toBeUndefined();
 		expect((await readCloud()).orgSlug).toBe('globex');
 	});
+
+	describe('--access and --team', () => {
+		it.each([
+			[['--access', 'private'], '`--access` must be `open` or `restricted`.'],
+			[
+				['--access', 'open', '--team', 'design'],
+				'`--team` needs `--access restricted`, or no `--access`.',
+			],
+		])('refuses %j with exit 2 before any request', async (args, message) => {
+			const fetchMock = vi.fn();
+			vi.stubGlobal('fetch', fetchMock);
+
+			await poliLink('--org', 'acme', ...args);
+
+			expect(process.exitCode).toBe(2);
+			expect(errors.join('')).toContain(message);
+			expect(fetchMock).not.toHaveBeenCalled();
+			expect(await readCloud()).toBeUndefined();
+		});
+
+		it('prints the access line when the created project is restricted', async () => {
+			const logs: string[] = [];
+			vi.spyOn(console, 'log').mockImplementation((msg: unknown) => {
+				logs.push(String(msg));
+			});
+			let body: Record<string, unknown> | undefined;
+			vi.stubGlobal(
+				'fetch',
+				vi.fn(async (url: string, init?: RequestInit) => {
+					if (url === `${API_URL}/api/organizations`) return jsonResponse([ACME]);
+					if (url === `${API_URL}/api/organizations/${ACME.id}/projects`) {
+						if (init?.method === 'POST') {
+							body = JSON.parse(init.body as string);
+							return jsonResponse({
+								id: '8274f64d-4ea2-4f96-b596-5727a7b17268',
+								access: 'restricted',
+							});
+						}
+						return jsonResponse([]);
+					}
+					return new Response('unexpected', { status: 500 });
+				})
+			);
+
+			await poliLink('--org', 'acme', '--access', 'restricted');
+
+			expect(process.exitCode).toBeUndefined();
+			expect(body).toMatchObject({ access: 'restricted' });
+			expect(logs).toContain(
+				"Access: restricted. Only the organization's owners and admins, and the members and teams granted access, can see it."
+			);
+		});
+
+		it('prints no access line for an open project', async () => {
+			const logs: string[] = [];
+			vi.spyOn(console, 'log').mockImplementation((msg: unknown) => {
+				logs.push(String(msg));
+			});
+
+			await poliLink('--org', 'acme');
+
+			expect(process.exitCode).toBeUndefined();
+			expect(logs.join('\n')).not.toContain('Access:');
+		});
+	});
 });

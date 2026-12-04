@@ -105,7 +105,7 @@ function explainPublishError(
 ): unknown {
 	if (err instanceof EnvironmentProtectedError) {
 		return new EnvironmentProtectedError(
-			`Environment "${environment}" is protected: only an owner or admin of the organization can publish to it.`
+			`Environment "${environment}" is protected: publishing to it needs the maintainer role on the project (an owner or admin of the organization, or a member with maintainer access on the project).`
 		);
 	}
 	if (err instanceof EnvironmentNotFoundError) {
