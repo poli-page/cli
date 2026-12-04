@@ -3,13 +3,13 @@ import { mkdir, mkdtemp, rm, readFile, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { executeInit } from '../../src/commands/init.js';
-import { executeLink, executeUnlink } from '../../src/commands/link.js';
+import { executeLink, executeUnlink, parseAccessFlags } from '../../src/commands/link.js';
 import { writeCredentials } from '../../src/credentials.js';
 import { isLinkConfirmed, recordLink } from '../../src/cloud-link.js';
 import { readBases, writeBases } from '../../src/draft-bases.js';
 import { MANIFEST_FILENAME } from '../../src/constants.js';
 import { errorToExitCode } from '../../src/exit-codes.js';
-import type { ApiClient } from '../../src/api-client.js';
+import { ApiError, type ApiClient } from '../../src/api-client.js';
 import { createFakeApiClient } from '../helpers/fake-api-client.js';
 import { plantImagesOverTotalLimit } from '../helpers/over-limit-project.js';
 
@@ -337,6 +337,315 @@ describe('poli link / unlink', () => {
 			).rejects.toThrow(/already linked/);
 		});
 
+		it('reports the project as created', async () => {
+			const result = await executeLink({
+				cwd: projectDir,
+				orgSlug: 'acme-corp',
+				apiClient: createMockApiClient(),
+				homeDir: fakeHome,
+			});
+
+			expect(result).toEqual({
+				projectId: '6fa459ea-ee8a-4ca4-894e-db77e160355e',
+				created: true,
+			});
+		});
+
+		describe('project access (--access, --team)', () => {
+			const DESIGN = {
+				id: '1b4e28ba-2fa1-41d2-883f-0016d3cca427',
+				name: 'Design',
+				slug: 'design',
+				isMember: true,
+			};
+			const OPS = {
+				id: '9c858901-8a57-4791-81fe-4c455b099bc9',
+				name: 'Ops',
+				slug: 'ops',
+				isMember: false,
+			};
+			let payloads: Array<Record<string, unknown>>;
+			let teamCalls: number;
+
+			function accessClient(overrides: Partial<ApiClient> = {}): ApiClient {
+				return createMockApiClient({
+					listTeams: async () => {
+						teamCalls += 1;
+						return [DESIGN, OPS];
+					},
+					createProject: async (_session, _orgId, payload) => {
+						payloads.push(payload);
+						return {
+							id: '6fa459ea-ee8a-4ca4-894e-db77e160355e',
+							...(payload.access ? { access: payload.access as 'open' | 'restricted' } : {}),
+						};
+					},
+					...overrides,
+				});
+			}
+
+			async function readCloud() {
+				const manifest = JSON.parse(
+					await readFile(join(projectDir, MANIFEST_FILENAME), 'utf-8')
+				);
+				return manifest.cloud;
+			}
+
+			beforeEach(() => {
+				payloads = [];
+				teamCalls = 0;
+			});
+
+			it('sends no access field and lists no teams without flags', async () => {
+				const result = await executeLink({
+					cwd: projectDir,
+					orgSlug: 'acme-corp',
+					apiClient: accessClient(),
+					homeDir: fakeHome,
+				});
+
+				expect(payloads).toHaveLength(1);
+				expect(payloads[0]).not.toHaveProperty('access');
+				expect(payloads[0]).not.toHaveProperty('teamId');
+				expect(teamCalls).toBe(0);
+				expect(result.access).toBeUndefined();
+			});
+
+			it('creates with access restricted and the team id for --team', async () => {
+				const result = await executeLink({
+					cwd: projectDir,
+					orgSlug: 'acme-corp',
+					apiClient: accessClient(),
+					homeDir: fakeHome,
+					...parseAccessFlags({ team: 'design' }),
+				});
+
+				expect(payloads[0]).toMatchObject({ access: 'restricted', teamId: DESIGN.id });
+				expect(teamCalls).toBe(1);
+				expect(result).toEqual({
+					projectId: '6fa459ea-ee8a-4ca4-894e-db77e160355e',
+					created: true,
+					access: 'restricted',
+				});
+			});
+
+			it('creates restricted to the user for --access restricted', async () => {
+				await executeLink({
+					cwd: projectDir,
+					orgSlug: 'acme-corp',
+					apiClient: accessClient(),
+					homeDir: fakeHome,
+					...parseAccessFlags({ access: 'restricted' }),
+				});
+
+				expect(payloads[0]).toMatchObject({ access: 'restricted' });
+				expect(payloads[0]).not.toHaveProperty('teamId');
+				expect(teamCalls).toBe(0);
+			});
+
+			it('creates open for --access open', async () => {
+				const result = await executeLink({
+					cwd: projectDir,
+					orgSlug: 'acme-corp',
+					apiClient: accessClient(),
+					homeDir: fakeHome,
+					...parseAccessFlags({ access: 'open' }),
+				});
+
+				expect(payloads[0]).toMatchObject({ access: 'open' });
+				expect(payloads[0]).not.toHaveProperty('teamId');
+				expect(result.access).toBe('open');
+			});
+
+			it('refuses an unknown --access value', () => {
+				let err: unknown;
+				try {
+					parseAccessFlags({ access: 'private' });
+				} catch (e) {
+					err = e;
+				}
+				expect((err as Error).message).toBe('`--access` must be `open` or `restricted`.');
+				expect(errorToExitCode(err)).toBe(2);
+			});
+
+			it('refuses --team with --access open', () => {
+				let err: unknown;
+				try {
+					parseAccessFlags({ access: 'open', team: 'design' });
+				} catch (e) {
+					err = e;
+				}
+				expect((err as Error).message).toBe(
+					'`--team` needs `--access restricted`, or no `--access`.'
+				);
+				expect(errorToExitCode(err)).toBe(2);
+			});
+
+			it('--team implies --access restricted', () => {
+				expect(parseAccessFlags({ team: 'design' })).toEqual({
+					access: 'restricted',
+					teamSlug: 'design',
+				});
+				expect(parseAccessFlags({ access: 'restricted', team: 'design' })).toEqual({
+					access: 'restricted',
+					teamSlug: 'design',
+				});
+				expect(parseAccessFlags({})).toEqual({});
+			});
+
+			it('refuses an unknown team', async () => {
+				const err = await executeLink({
+					cwd: projectDir,
+					orgSlug: 'acme-corp',
+					apiClient: accessClient(),
+					homeDir: fakeHome,
+					...parseAccessFlags({ team: 'sales' }),
+				}).catch((e: unknown) => e);
+
+				expect((err as Error).message).toBe(
+					'Team "sales" not found in "acme-corp". Your teams: design.'
+				);
+				expect(errorToExitCode(err)).toBe(2);
+				expect(payloads).toEqual([]);
+				expect(await readCloud()).toBeUndefined();
+			});
+
+			it('refuses a team the user is not in', async () => {
+				const err = await executeLink({
+					cwd: projectDir,
+					orgSlug: 'acme-corp',
+					apiClient: accessClient({
+						listTeams: async () => [OPS],
+					}),
+					homeDir: fakeHome,
+					...parseAccessFlags({ team: 'ops' }),
+				}).catch((e: unknown) => e);
+
+				expect((err as Error).message).toBe(
+					'You are not a member of team "ops": a project can be restricted only to a team you belong to. Your teams: none.'
+				);
+				expect(errorToExitCode(err)).toBe(2);
+				expect(payloads).toEqual([]);
+				expect(await readCloud()).toBeUndefined();
+			});
+
+			it('refuses --access on an existing project', async () => {
+				const before = await readFile(join(projectDir, MANIFEST_FILENAME), 'utf-8');
+				const err = await executeLink({
+					cwd: projectDir,
+					orgSlug: 'acme-corp',
+					existing: true,
+					apiClient: accessClient({
+						listProjects: async () => [
+							{ id: 'existing_proj_id', name: 'Test Project', slug: 'test-project' },
+						],
+					}),
+					homeDir: fakeHome,
+					...parseAccessFlags({ access: 'restricted' }),
+				}).catch((e: unknown) => e);
+
+				expect((err as Error).message).toBe(
+					'Organization "acme-corp" already has a project "test-project": `--access` and `--team` apply only when `poli link` creates the project. Link without them, then change its access in the dashboard (project Access tab).'
+				);
+				expect(errorToExitCode(err)).toBe(2);
+				expect(teamCalls).toBe(0);
+				expect(payloads).toEqual([]);
+				expect(await readFile(join(projectDir, MANIFEST_FILENAME), 'utf-8')).toBe(before);
+				expect(await isLinkConfirmed(projectDir, 'existing_proj_id', fakeHome)).toBe(false);
+			});
+
+			it('refuses an existing project where the user is viewer (exit 5)', async () => {
+				const before = await readFile(join(projectDir, MANIFEST_FILENAME), 'utf-8');
+				const confirmExisting = vi.fn(async () => true);
+				const err = await executeLink({
+					cwd: projectDir,
+					orgSlug: 'acme-corp',
+					apiClient: accessClient({
+						listProjects: async () => [
+							{
+								id: 'existing_proj_id',
+								name: 'Test Project',
+								slug: 'test-project',
+								access: 'restricted',
+								role: 'viewer',
+							},
+						],
+					}),
+					homeDir: fakeHome,
+					confirmExisting,
+					// The viewer refusal comes first: it is the one that matters.
+					...parseAccessFlags({ access: 'restricted' }),
+				}).catch((e: unknown) => e);
+
+				expect((err as Error).message).toBe(
+					'You are a viewer on "acme-corp/test-project": linking syncs this folder to its draft, which needs the developer role. Ask a maintainer of the project, or an owner or admin of the organization, for it.'
+				);
+				expect(errorToExitCode(err)).toBe(5);
+				expect(confirmExisting).not.toHaveBeenCalled();
+				expect(await readFile(join(projectDir, MANIFEST_FILENAME), 'utf-8')).toBe(before);
+			});
+
+			it('explains a slug taken by a project the user cannot see', async () => {
+				const err = await executeLink({
+					cwd: projectDir,
+					orgSlug: 'acme-corp',
+					apiClient: accessClient({
+						createProject: async () => {
+							throw new ApiError('SLUG_ALREADY_EXISTS', 409, '409 SLUG_ALREADY_EXISTS');
+						},
+					}),
+					homeDir: fakeHome,
+				}).catch((e: unknown) => e);
+
+				expect(err).toBeInstanceOf(ApiError);
+				expect((err as ApiError).code).toBe('SLUG_ALREADY_EXISTS');
+				expect((err as Error).message).toBe(
+					'Organization "acme-corp" already has a project "test-project" that you cannot see: it is restricted. Ask an owner or admin of the organization for access, or rename the project (`project.name` in poli-page.json) and run `poli link` again.'
+				);
+				expect(errorToExitCode(err)).toBe(3);
+				expect(await readCloud()).toBeUndefined();
+			});
+
+			it('returns created access for the success line', async () => {
+				const result = await executeLink({
+					cwd: projectDir,
+					orgSlug: 'acme-corp',
+					apiClient: accessClient({
+						// The organization restricts new projects: no flag, yet restricted.
+						createProject: async () => ({
+							id: '6fa459ea-ee8a-4ca4-894e-db77e160355e',
+							access: 'restricted',
+						}),
+					}),
+					homeDir: fakeHome,
+				});
+
+				expect(result.access).toBe('restricted');
+			});
+
+			it('reports no access for an existing project', async () => {
+				const result = await executeLink({
+					cwd: projectDir,
+					orgSlug: 'acme-corp',
+					existing: true,
+					apiClient: accessClient({
+						listProjects: async () => [
+							{
+								id: 'existing_proj_id',
+								name: 'Test Project',
+								slug: 'test-project',
+								access: 'restricted',
+								role: 'developer',
+							},
+						],
+					}),
+					homeDir: fakeHome,
+				});
+
+				expect(result).toEqual({ projectId: 'existing_proj_id', created: false });
+			});
+		});
+
 		describe('safe links: the next sync reconciles', () => {
 			const EXISTING_ID = '3d3c1a52-6c0e-4a8e-9a57-2f5c0e0a7b11';
 			const HASH = 'a'.repeat(64);
@@ -461,7 +770,7 @@ describe('poli link / unlink', () => {
 					homeDir: fakeHome,
 				}).catch((e: unknown) => e);
 
-				expect((err as Error).message).toMatch(/only view/);
+				expect((err as Error).message).toMatch(/^You are a viewer on "acme-corp\/custom-slug"/);
 				expect(errorToExitCode(err)).toBe(5);
 				expect(await readCloud()).toBeUndefined();
 				expect(await isLinkConfirmed(projectDir, EXISTING_ID, fakeHome)).toBe(false);

@@ -21,6 +21,10 @@ import {
 	InvalidApiKeyError,
 	ApiKeyExpiredError,
 	ProjectOutOfScopeError,
+	ProjectNotFoundError,
+	ProjectRoleRequiredError,
+	ProjectAccessRequiresProError,
+	PROJECT_ACCESS_MESSAGES,
 } from '../src/api-client.js';
 import { ExitCode, errorToExitCode } from '../src/exit-codes.js';
 import realResponses from './fixtures/api-error-responses.json';
@@ -163,6 +167,59 @@ describe('api-client error mapping', () => {
 				expect(errorToExitCode(err)).toBe(exit);
 			}
 		);
+
+		describe('project access errors', () => {
+			it('maps PROJECT_NOT_FOUND to ProjectNotFoundError with the fixed message', async () => {
+				mockFetchOnce(404, envelope('PROJECT_NOT_FOUND', 'server detail'));
+				const err = await callAnyEndpoint().catch((e) => e);
+				expect(err).toBeInstanceOf(ProjectNotFoundError);
+				expect(err.code).toBe('PROJECT_NOT_FOUND');
+				expect(err.httpStatus).toBe(404);
+				expect(err.message).toBe(
+					'Project not found: it does not exist in this organization, or it is restricted and you have no access to it. Check the project slug, or ask an owner or admin of the organization for access. In a linked folder whose project is gone, run `poli unlink`, then `poli link`.'
+				);
+				expect(err.message).toBe(PROJECT_ACCESS_MESSAGES.PROJECT_NOT_FOUND);
+				expect(errorToExitCode(err)).toBe(ExitCode.INVALID_USAGE);
+			});
+
+			it('maps PROJECT_ROLE_REQUIRED and reads requiredRole', async () => {
+				mockFetchOnce(403, { ...envelope('PROJECT_ROLE_REQUIRED'), requiredRole: 'maintainer' });
+				const err = await callAnyEndpoint().catch((e) => e);
+				expect(err).toBeInstanceOf(ProjectRoleRequiredError);
+				expect(err.code).toBe('PROJECT_ROLE_REQUIRED');
+				expect(err.httpStatus).toBe(403);
+				expect(err.requiredRole).toBe('maintainer');
+				expect(err.message).toBe(
+					'Your role on this project is too low: this needs the maintainer role. Ask a maintainer of the project, or an owner or admin of the organization, to grant it to you.'
+				);
+				expect(errorToExitCode(err)).toBe(ExitCode.NOT_AUTHORIZED);
+			});
+
+			it.each([['admin\n'], [42], [undefined]])(
+				'ignores an unknown requiredRole (%j)',
+				async (requiredRole) => {
+					mockFetchOnce(403, { ...envelope('PROJECT_ROLE_REQUIRED'), requiredRole });
+					const err = await callAnyEndpoint().catch((e) => e);
+					expect(err).toBeInstanceOf(ProjectRoleRequiredError);
+					expect(err.requiredRole).toBeNull();
+					expect(err.message).toBe(
+						'Your role on this project is too low for this action. Ask a maintainer of the project, or an owner or admin of the organization, to grant it to you.'
+					);
+				}
+			);
+
+			it('maps PROJECT_ACCESS_REQUIRES_PRO', async () => {
+				mockFetchOnce(403, envelope('PROJECT_ACCESS_REQUIRES_PRO', 'server detail'));
+				const err = await callAnyEndpoint().catch((e) => e);
+				expect(err).toBeInstanceOf(ProjectAccessRequiresProError);
+				expect(err.code).toBe('PROJECT_ACCESS_REQUIRES_PRO');
+				expect(err.httpStatus).toBe(403);
+				expect(err.message).toBe(
+					'Restricting a project needs the Pro plan or above. Run `poli link` without `--access restricted` or `--team`, or upgrade the organization in the dashboard (Billing).'
+				);
+				expect(errorToExitCode(err)).toBe(ExitCode.NOT_AUTHORIZED);
+			});
+		});
 
 		it('keeps an unrelated unknown API code at exit 3', async () => {
 			mockFetchOnce(401, envelope('SOMETHING_NEW'));

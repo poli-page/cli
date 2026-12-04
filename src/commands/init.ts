@@ -6,7 +6,12 @@ import { parseManifestWithoutCloud, type PoliPageManifest } from '../manifest.sc
 import { readCredentials, sessionFor } from '../credentials.js';
 import { createApiClient, type ApiClient } from '../api-client.js';
 import { MANIFEST_FILENAME } from '../constants.js';
-import { findOrganization, promptForOrganization, type Organization } from './link.js';
+import {
+	findOrganization,
+	promptForOrganization,
+	ViewerOnlyProjectError,
+	type Organization,
+} from './link.js';
 import {
 	fetchStarter,
 	importTemplate,
@@ -264,6 +269,11 @@ async function linkStarter(
 	const project = projects.find((p) => p.slug === projectSlug);
 	if (!project) {
 		return { link: { status: 'unlinked', reason: 'no-project', orgSlug: org.slug } };
+	}
+	// A viewer can neither read nor write the draft the link syncs to: refused
+	// like `poli link`, before anything is written.
+	if (project.role === 'viewer') {
+		throw new ViewerOnlyProjectError(org.slug, project.slug);
 	}
 
 	return {

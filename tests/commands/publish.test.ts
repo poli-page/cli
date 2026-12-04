@@ -508,7 +508,7 @@ describe('poli publish', () => {
 			expect(calls).toHaveLength(1);
 		});
 
-		it('ENVIRONMENT_PROTECTED from the API exits 5 and says an owner or admin is required', async () => {
+		it('ENVIRONMENT_PROTECTED from the API exits 5 and says the maintainer role is required', async () => {
 			const client = makeClient([], {
 				publish: async () => {
 					throw new EnvironmentProtectedError('403 ENVIRONMENT_PROTECTED');
@@ -516,8 +516,9 @@ describe('poli publish', () => {
 			});
 			const err = await run({ env: 'live', yes: true }, client).catch((e) => e);
 			expect(err).toBeInstanceOf(EnvironmentProtectedError);
-			expect(err.message).toContain('"live"');
-			expect(err.message).toMatch(/owner or admin/);
+			expect(err.message).toBe(
+				'Environment "live" is protected: publishing to it needs the maintainer role on the project (an owner or admin of the organization, or a member with maintainer access on the project).'
+			);
 			expect(errorToExitCode(err)).toBe(ExitCode.NOT_AUTHORIZED);
 		});
 	});

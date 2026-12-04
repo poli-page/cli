@@ -703,9 +703,21 @@ describe('poli env remove-project', () => {
 		it.each([
 			[
 				403,
+				'PROJECT_ROLE_REQUIRED',
+				ExitCode.NOT_AUTHORIZED,
+				'Maintainer role required: removing a project from an environment needs the maintainer role on the project (an owner or admin of the organization, or a member with maintainer access on the project).',
+			],
+			[
+				403,
 				'INSUFFICIENT_ROLE',
 				ExitCode.NOT_AUTHORIZED,
-				'Owner or admin required: only an owner or admin of the organization can remove a project from an environment.',
+				'Maintainer role required: removing a project from an environment needs the maintainer role on the project (an owner or admin of the organization, or a member with maintainer access on the project).',
+			],
+			[
+				404,
+				'PROJECT_NOT_FOUND',
+				ExitCode.INVALID_USAGE,
+				'Project not found: it does not exist in this organization, or it is restricted and you have no access to it. Check the project slug, or ask an owner or admin of the organization for access. In a linked folder whose project is gone, run `poli unlink`, then `poli link`.',
 			],
 			[
 				404,

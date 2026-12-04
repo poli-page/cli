@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **`poli link --access open|restricted` and `--team <slug>` choose the access of the project the link creates.** `--team` restricts it to a team you belong to (looked up in the organization's teams) and implies `--access restricted`. Without either flag nothing changes: no access is sent, the organization's setting for new projects applies, else the project is open. When the created project is restricted, `poli link` adds the line `Access: restricted. Only the organization's owners and admins, and the members and teams granted access, can see it.` These are refused with exit `2` before anything is written: an `--access` other than `open` or `restricted`, `--team` with `--access open`, a team the organization does not have or one you are not in (the message lists your teams), and `--access` or `--team` when the organization already has the project (its access is changed in the dashboard). A slug taken by a restricted project you cannot see now says so (`... that you cannot see: it is restricted ...`, exit `3`) instead of a bare `409 SLUG_ALREADY_EXISTS`.
+
+### Changed
+- **Behaviour change: `PROJECT_NOT_FOUND` exits `2` with an actionable message, instead of `3`.** The project does not exist, or it is restricted and you have no access to it: the message says to check the slug or ask an owner or admin for access, and how to relink a folder whose project is gone.
+- **Behaviour change: `PROJECT_ROLE_REQUIRED` and `PROJECT_ACCESS_REQUIRES_PRO` exit `5`, instead of `3`.** The first names the role the action needs (`requiredRole`) and who can grant it; the second says restricting a project needs the Pro plan or above. `poli env remove-project` without the maintainer role on the project now says the maintainer role is needed (an owner or admin of the organization, or a member with maintainer access on the project) instead of "Owner or admin required", and `poli publish` to a protected environment without that role says the same instead of "only an owner or admin of the organization can publish to it".
+- **Behaviour change: `poli dev` stops when access to the project is lost.** A sync answered `PROJECT_NOT_FOUND` or `PROJECT_ROLE_REQUIRED`, at start-up or on a save, stops the command with that message and exit `2` or `5`, instead of failing again on every save. `poli sync` exits with the same codes.
+- **Behaviour change: `poli init --starter` refuses a `getting-started` project you are a viewer on** (exit `5`, nothing written), as `poli link` does: linking syncs the folder to the project's draft, which needs the developer role. The refusal of both now names the project, the role needed and who can grant it.
+- **Behaviour change: `poli login` exits `4` (not authenticated) when the device code expires or the login times out**, instead of `1`.
+
+### Fixed
+- The exit code `1` description no longer lists "already logged in", a case `poli login` no longer has (README and `src/exit-codes.ts`).
+
 ## [0.12.0] — 2026-12-03
 
 ### Added

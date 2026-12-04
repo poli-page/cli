@@ -2,14 +2,13 @@ import { Command } from 'commander';
 import {
 	ApiError,
 	createApiClient,
-	InsufficientRoleError,
 	type EnvironmentInfo,
 	type ProjectEnvironmentState,
 	type PublishLogEntry,
 } from '../api-client.js';
 import { getSessionToken } from '../credentials.js';
 import { assertEnvironmentName } from '../environment-name.js';
-import { UsageError, errorToExitCode } from '../exit-codes.js';
+import { ExitCode, UsageError, errorToExitCode } from '../exit-codes.js';
 import { readCloudLink } from '../manifest.js';
 import { oneLine, shouldEmitJson } from '../output.js';
 import { findOrganization, type Organization } from './link.js';
@@ -72,15 +71,23 @@ interface RemoveProjectResult {
 	environment: string;
 }
 
+/** Removing a project from an environment needs the maintainer role on it. Exits 5. */
+class RemoveNotAllowedError extends Error {
+	readonly exitCode = ExitCode.NOT_AUTHORIZED;
+}
+
 /** The API's removal errors, reworded with the project and environment they are about. */
 function explainRemoveError(err: unknown, project: string, environment: string): unknown {
 	if (!(err instanceof ApiError)) return err;
 	const reworded = (message: string) =>
 		new ApiError(err.code, err.httpStatus, message, err.retryAfter);
 	switch (err.code) {
+		// PROJECT_ROLE_REQUIRED (`requiredRole: maintainer`); INSUFFICIENT_ROLE
+		// from an API older than project-level access.
+		case 'PROJECT_ROLE_REQUIRED':
 		case 'INSUFFICIENT_ROLE':
-			return new InsufficientRoleError(
-				'Owner or admin required: only an owner or admin of the organization can remove a project from an environment.'
+			return new RemoveNotAllowedError(
+				'Maintainer role required: removing a project from an environment needs the maintainer role on the project (an owner or admin of the organization, or a member with maintainer access on the project).'
 			);
 		case 'PROJECT_NOT_IN_ENVIRONMENT':
 			return new UsageError(
@@ -260,7 +267,7 @@ export function registerEnvCommands(program: Command) {
 
 	env.command('remove-project <environment>')
 		.description(
-			'Remove the linked project from an environment (owner or admin); its documents are kept'
+			'Remove the linked project from an environment (maintainer role on the project); its documents are kept'
 		)
 		.option('-y, --yes', 'Remove without typing the project slug to confirm')
 		.option('--json', 'Force JSON output even in a TTY')

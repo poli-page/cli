@@ -41,6 +41,11 @@ export interface DeviceLoginOptions {
 	apiUrl?: string;
 }
 
+/** The device code expired before the login was confirmed in the browser. Exits 4. */
+export class DeviceLoginExpiredError extends Error {
+	readonly exitCode = ExitCode.NOT_AUTHENTICATED;
+}
+
 export async function executeDeviceLogin(
 	options: DeviceLoginOptions = {},
 ): Promise<StoredCredentials> {
@@ -130,7 +135,7 @@ export async function executeDeviceLogin(
 			}
 
 			if (result.status === 'expired') {
-				throw new Error('Device authorization expired. Please try again.');
+				throw new DeviceLoginExpiredError('Device authorization expired. Please try again.');
 			}
 		}
 
@@ -138,7 +143,7 @@ export async function executeDeviceLogin(
 			throw new Error('Login cancelled.');
 		}
 
-		throw new Error('Device authorization timed out. Please try again.');
+		throw new DeviceLoginExpiredError('Device authorization timed out. Please try again.');
 	} finally {
 		process.removeListener('SIGINT', onSigint);
 	}
