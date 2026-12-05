@@ -16,6 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - **A command that cannot reach the API exits `3`, as the exit-code table says, instead of `1`.** A DNS failure, a refused connection or a dropped socket (`Cannot reach the API.`) fell through to exit `1`, the code `poli documents verify` uses for "no document matches". Every command that calls the API now exits `3` in that case.
 
+### Security
+- **`zod` is raised to `^4.6.7`**, past [GHSA-mrhx-c7xc-m3w5](https://github.com/advisories/GHSA-mrhx-c7xc-m3w5) (memory exhaustion while validating oversized constrained collections, fixed in 4.6.6). The previous range `^4.4.3` still allowed an affected version.
+
 ## [0.13.1] — 2026-12-04
 
 ### Fixed
