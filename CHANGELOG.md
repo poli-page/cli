@@ -7,12 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-05
+
 ### Added
 - **`poli documents proof <id>` fetches the integrity proof of a document.** It prints the document's state, generation date, pages, size, the SHA-256 of the PDF, the hash of the data it was rendered from, the hash of the published project files and the engine version (`(not recorded)` for one that is missing). `-o <file>` also writes the proof as a compact JWS (ES256), which any JOSE library verifies offline against `https://api.poli.page/.well-known/jwks.json`; `--json` prints `{ proof, jws }`. A deleted or expired document still has its proof. A document generated before hashes were recorded exits `2`; a proof that cannot be signed right now exits `3`.
 - **`poli documents verify <file> [--data <file.json>]` tells whether a local PDF is a document of your organization, unchanged since its generation.** The file is hashed locally and only its SHA-256 is sent. Each matching document you can read is listed with its project, template, environment, generation date and state. `--data` also hashes a JSON file in canonical form (RFC 8785) and compares it with the data hash recorded for each match (`matches`, `differs`, `not recorded`). `--json` prints `{ sha256, matches, dataSha256? }`. Exit `0` on a match, `1` when no document matches or the data does not, `2` when a file cannot be read or the data file is not JSON.
 
 ### Fixed
 - **A command that cannot reach the API exits `3`, as the exit-code table says, instead of `1`.** A DNS failure, a refused connection or a dropped socket (`Cannot reach the API.`) fell through to exit `1`, the code `poli documents verify` uses for "no document matches". Every command that calls the API now exits `3` in that case.
+
+### Security
+- **`zod` is raised to `^4.6.7`**, past [GHSA-mrhx-c7xc-m3w5](https://github.com/advisories/GHSA-mrhx-c7xc-m3w5) (memory exhaustion while validating oversized constrained collections, fixed in 4.6.6). The previous range `^4.4.3` still allowed an affected version.
 
 ## [0.13.1] — 2026-12-04
 
@@ -521,7 +526,9 @@ auth improvements.
 - `poli versions list` / `poli versions download` — manage published versions.
 - `poli thumbnail` — generate page thumbnail images via the cloud API.
 
-[Unreleased]: https://github.com/poli-page/cli/compare/v0.13.0...HEAD
+[Unreleased]: https://github.com/poli-page/cli/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/poli-page/cli/compare/v0.13.1...v0.14.0
+[0.13.1]: https://github.com/poli-page/cli/compare/v0.13.0...v0.13.1
 [0.13.0]: https://github.com/poli-page/cli/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/poli-page/cli/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/poli-page/cli/compare/v0.10.0...v0.11.0
