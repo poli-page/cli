@@ -3,6 +3,7 @@ import { readFile, stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import type { ServerResponse } from 'node:http';
 import {
+	ApiError,
 	NetworkError,
 	ProjectNotFoundError,
 	ProjectRoleRequiredError,
@@ -556,16 +557,20 @@ export async function startDevSession(
 
 	/**
 	 * The organization's `defaultLocale`, asked once per session and only
-	 * when a render needs it. Unreachable (offline) is asked again on the
-	 * next render; any other failure, or a value that is not a locale tag,
-	 * is none: the render falls back to `DEFAULT_RENDER_LOCALE`, without a word.
+	 * when a render needs it. A transient failure (offline, a 5xx, a 429)
+	 * is asked again on the next render; any other failure, or a value that
+	 * is not a locale tag, is none: the render falls back to
+	 * `DEFAULT_RENDER_LOCALE`, without a word.
 	 */
 	let orgLocale: Promise<string | undefined> | null = null;
 	function orgDefaultLocale(): Promise<string | undefined> {
 		orgLocale ??= client.getOrganization(ctx.session, ctx.orgId).then(
 			(org) => (isLocaleTag(org?.defaultLocale) ? org.defaultLocale : undefined),
 			(err: unknown) => {
-				if (err instanceof NetworkError) orgLocale = null;
+				const transient =
+					err instanceof NetworkError ||
+					(err instanceof ApiError && (err.httpStatus >= 500 || err.httpStatus === 429));
+				if (transient) orgLocale = null;
 				return undefined;
 			}
 		);

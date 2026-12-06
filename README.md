@@ -393,7 +393,8 @@ match a production render:
 2. the template entry's `locale` (`templates[].locale`);
 3. the manifest's top-level `locale`;
 4. the organization's default locale, asked once per session and skipped
-   without a word when it cannot be read (offline: asked again on the next render);
+   without a word when it cannot be read (offline, a server error or a rate
+   limit: asked again on the next render);
 5. `en-US`.
 
 A `locale` in the data file that is not a string is ignored.

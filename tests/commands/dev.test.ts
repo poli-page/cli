@@ -2141,11 +2141,15 @@ describe('poli dev', () => {
 			expect(draftCalls[0].payload).toMatchObject({ template: 'report', locale: 'en-GB' });
 		});
 
-		it('asks the organization once a session, and again after it was unreachable', async () => {
+		it.each([
+			['unreachable', new NetworkError('offline')],
+			['unavailable (503)', new ApiError('UNAVAILABLE', 503, 'x')],
+			['rate limited (429)', new ApiError('RATE_LIMITED', 429, 'x')],
+		])('asks the organization once a session, and again after it was %s', async (_, failure) => {
 			await setupLocales({});
 			const answers: Array<() => Promise<string | null>> = [
 				async () => {
-					throw new NetworkError('offline');
+					throw failure;
 				},
 				async () => 'it-IT',
 			];
