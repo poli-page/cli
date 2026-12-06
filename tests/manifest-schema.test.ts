@@ -194,6 +194,41 @@ describe('manifest schema validation', () => {
 			]);
 		});
 
+		// The API refuses a publish or a draft sync with an invalid one.
+		it.each([
+			['locale', 'en_US'],
+			['locale', ''],
+			['locale', 42],
+			// Valid for Intl, but past the API's 35 characters.
+			['locale', 'de-DE-u-ca-gregory-nu-latn-hc-h23-co-phonebk'],
+			['templates[0].locale', 'not a locale'],
+			['templates[0].locale', null],
+		])('rejects %s = %j as a BCP 47 tag', async (path, value) => {
+			const field = path === 'locale' ? { locale: value } : {};
+			const entry = path === 'locale' ? validTemplate : { ...validTemplate, locale: value };
+			await writeRaw({ project: { name: 'p' }, ...field, templates: [entry] });
+			const err = await readManifest(dir).catch((e: unknown) => e);
+			expect(err).toBeInstanceOf(ManifestValidationError);
+			expect((err as ManifestValidationError).issues.map((i) => i.path)).toEqual([path]);
+		});
+
+		it('accepts a BCP 47 locale at both levels', async () => {
+			await writeRaw({
+				project: { name: 'p' },
+				locale: 'fr-FR',
+				templates: [{ ...validTemplate, locale: 'zh-Hant-TW' }],
+			});
+			const m = await readManifest(dir);
+			expect([m.locale, m.templates?.[0].locale]).toEqual(['fr-FR', 'zh-Hant-TW']);
+		});
+
+		it('names the expected locale form', async () => {
+			await writeRaw({ project: { name: 'p' }, locale: 'en_US' });
+			await expect(readManifest(dir)).rejects.toThrow(
+				'Invalid poli-page.json — locale: expected a BCP 47 language tag such as "en-US" (at most 35 characters)'
+			);
+		});
+
 		it('names the page formats as the README does', async () => {
 			await writeRaw({
 				project: { name: 'p' },

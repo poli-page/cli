@@ -15,6 +15,28 @@ function safeRelativePath(field: string) {
 	});
 }
 
+/** The longest locale tag the API takes. */
+const MAX_LOCALE_LENGTH = 35;
+
+/**
+ * A BCP 47 language tag, as the API checks it: one `Intl.getCanonicalLocales`
+ * accepts, at most `MAX_LOCALE_LENGTH` characters.
+ */
+export function isLocaleTag(value: unknown): value is string {
+	if (typeof value !== 'string' || value.length === 0 || value.length > MAX_LOCALE_LENGTH) {
+		return false;
+	}
+	try {
+		return Intl.getCanonicalLocales(value).length === 1;
+	} catch {
+		return false;
+	}
+}
+
+const localeSchema = z.string().refine(isLocaleTag, {
+	message: `expected a BCP 47 language tag such as "en-US" (at most ${MAX_LOCALE_LENGTH} characters)`,
+});
+
 const fontEntrySchema = z
 	.object({
 		family: z.string(),
@@ -39,6 +61,7 @@ const templateEntrySchema = z
 			.string()
 			.refine(isOrientation, { message: `expected ${ORIENTATIONS.join(' or ')}` })
 			.optional(),
+		locale: localeSchema.optional(),
 	})
 	.passthrough();
 
@@ -77,6 +100,7 @@ const engineSchema = z
 export const manifestSchema = z
 	.object({
 		project: projectSchema,
+		locale: localeSchema.optional(),
 		engine: engineSchema.optional(),
 		fonts: z.array(fontEntrySchema).optional(),
 		templates: z.array(templateEntrySchema).optional(),
