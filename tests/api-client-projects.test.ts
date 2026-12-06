@@ -49,6 +49,17 @@ describe('api-client organization projects', () => {
 		expect((init as RequestInit).headers).toMatchObject({ Authorization: 'Bearer sess-tok' });
 	});
 
+	it('getOrganization GETs the organization', async () => {
+		const org = { id: 'o', name: 'Acme', slug: 'acme', defaultLocale: 'fr-FR' };
+		const fetchMock = mockFetchOnce(200, org);
+		const client = createApiClient('https://api.poli.page');
+		await expect(client.getOrganization('sess-tok', 'o/x')).resolves.toEqual(org);
+		const [url, init] = fetchMock.mock.calls[0];
+		expect(url).toBe('https://api.poli.page/api/organizations/o%2Fx');
+		expect((init as RequestInit).method ?? 'GET').toBe('GET');
+		expect((init as RequestInit).headers).toMatchObject({ Authorization: 'Bearer sess-tok' });
+	});
+
 	it('createProject sends access and teamId', async () => {
 		const fetchMock = mockFetchOnce(201, { id: 'p', access: 'restricted' });
 		const client = createApiClient('https://api.poli.page');
@@ -69,6 +80,7 @@ describe('api-client organization projects', () => {
 		['listProjects', (c: ApiClient) => c.listProjects('sess-tok', '..')],
 		['createProject', (c: ApiClient) => c.createProject('sess-tok', '..', { name: 'n' })],
 		['listTeams', (c: ApiClient) => c.listTeams('sess-tok', '..')],
+		['getOrganization', (c: ApiClient) => c.getOrganization('sess-tok', '..')],
 	])('%s refuses the dot segment without a request', async (_name, call) => {
 		const fetchMock = mockFetchOnce(200, []);
 		await expect(call(createApiClient('https://api.poli.page'))).rejects.toThrow(

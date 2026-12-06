@@ -3,6 +3,7 @@ import { readFile, stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import type { ServerResponse } from 'node:http';
 import {
+	NetworkError,
 	ProjectNotFoundError,
 	ProjectRoleRequiredError,
 	type ApiClient,
@@ -27,6 +28,7 @@ import {
 	type TemplateEntry,
 } from '../project-loader.js';
 import type { PoliPageManifest } from '../manifest.js';
+import { isLocaleTag } from '../manifest.schema.js';
 import { errorToExitCode, ExitCode, UsageError } from '../exit-codes.js';
 import { oneLine } from '../output.js';
 import {
@@ -44,6 +46,9 @@ import {
 } from '../dev-page.js';
 
 const DEFAULT_DEBOUNCE_MS = 300;
+
+/** The locale a draft renders in when nothing names one, as the API does. */
+const DEFAULT_RENDER_LOCALE = 'en-US';
 
 export type DevEventType =
 	| 'ready'
@@ -549,10 +554,44 @@ export async function startDevSession(
 		return { entry, data: unwrapped.data, locale: unwrapped.locale };
 	}
 
+	/**
+	 * The organization's `defaultLocale`, asked once per session and only
+	 * when a render needs it. Unreachable (offline) is asked again on the
+	 * next render; any other failure, or a value that is not a locale tag,
+	 * is none: the render falls back to `DEFAULT_RENDER_LOCALE`, without a word.
+	 */
+	let orgLocale: Promise<string | undefined> | null = null;
+	function orgDefaultLocale(): Promise<string | undefined> {
+		orgLocale ??= client.getOrganization(ctx.session, ctx.orgId).then(
+			(org) => (isLocaleTag(org?.defaultLocale) ? org.defaultLocale : undefined),
+			(err: unknown) => {
+				if (err instanceof NetworkError) orgLocale = null;
+				return undefined;
+			}
+		);
+		return orgLocale;
+	}
+
+	/**
+	 * The locale the draft renders in: the first one set of the data file's
+	 * (the render call's in production), the template entry's, the
+	 * manifest's, the organization's default, then `en-US`. The API and the
+	 * desktop editor resolve it in the same order.
+	 */
+	async function renderLocale(
+		entry: TemplateEntry,
+		dataLocale: string | undefined
+	): Promise<string> {
+		// An empty data-file locale names none, as before.
+		const set = dataLocale || entry.locale || manifest.locale;
+		if (set !== undefined) return set;
+		return (await orgDefaultLocale()) ?? DEFAULT_RENDER_LOCALE;
+	}
+
 	function draftPayload(
 		entry: TemplateEntry,
 		data: Record<string, unknown>,
-		locale: string | undefined
+		locale: string
 	): Record<string, unknown> {
 		return {
 			// The verified project sync writes to, not the manifest re-read on each batch.
@@ -561,7 +600,7 @@ export async function startDevSession(
 			data,
 			format: entry.format,
 			orientation: entry.orientation,
-			...(locale ? { locale } : {}),
+			locale,
 		};
 	}
 
@@ -581,7 +620,7 @@ export async function startDevSession(
 			const buffer = await client.renderDraft(
 				draftAuthorization,
 				ctx.orgId,
-				draftPayload(entry, data, locale)
+				draftPayload(entry, data, await renderLocale(entry, locale))
 			);
 			// A newer render was requested while this one was in flight —
 			// drop the stale result rather than flashing it on screen.

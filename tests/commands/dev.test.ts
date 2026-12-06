@@ -33,6 +33,7 @@ import { MANIFEST_FILENAME } from '../../src/constants.js';
 import { errorToExitCode } from '../../src/exit-codes.js';
 import {
 	ApiError,
+	NetworkError,
 	PROJECT_ACCESS_MESSAGES,
 	ProjectNotFoundError,
 	ProjectRoleRequiredError,
@@ -57,6 +58,8 @@ interface StubOptions {
 	draft?: FakeDraft;
 	/** `list` and `patch`, in the order the draft routes are called. */
 	draftRouteCalls?: string[];
+	/** `GET /api/organizations/:orgId`; absent, the call rejects through the shared fake. */
+	getOrganization?: ApiClient['getOrganization'];
 }
 
 function fakePdf(label: string): Buffer {
@@ -92,6 +95,7 @@ function makeStubClient(options: StubOptions = {}): ApiClient {
 			options.draftRouteCalls?.push('patch');
 			return backed.patchFiles!(...args);
 		},
+		...(options.getOrganization ? { getOrganization: options.getOrganization } : {}),
 		renderDraft: async (authorization, orgIdHeader, payload) => {
 			options.draftCalls?.push({ authorization, orgIdHeader, payload });
 			if (options.draftImpl) return options.draftImpl(payload);
@@ -2056,6 +2060,119 @@ describe('poli dev', () => {
 
 			await waitFor(() => draftCalls.length === 2, 'a second draft render');
 			expect(draftCalls[1].payload.data).toEqual({ title: 'v2' });
+		});
+	});
+
+	describe('render locale', () => {
+		const ORG = { id: '0e89d99e-1516-4b48-baa1-f49e660ad1c1', name: 'Acme', slug: 'acme' };
+		type GetOrganization = ApiClient['getOrganization'];
+		const orgWith =
+			(defaultLocale: unknown): GetOrganization =>
+			async () =>
+				({ ...ORG, defaultLocale }) as Awaited<ReturnType<GetOrganization>>;
+		const orgFails =
+			(err: Error): GetOrganization =>
+			async () => {
+				throw err;
+			};
+
+		/** The `invoice` template with a locale at each level given. */
+		async function setupLocales(levels: {
+			mock?: unknown;
+			template?: string;
+			project?: string;
+		}): Promise<void> {
+			await setupTemplate(projectDir, 'invoice', {
+				mock: {
+					...(levels.mock !== undefined ? { locale: levels.mock } : {}),
+					data: { title: 'Sample' },
+				},
+			});
+			const manifest = await readManifest(projectDir);
+			if (levels.template !== undefined) manifest.templates![0].locale = levels.template;
+			if (levels.project !== undefined) manifest.locale = levels.project;
+			await writeManifest(projectDir, manifest);
+		}
+
+		const all = { mock: 'de-DE', template: 'en-GB', project: 'fr-FR' };
+		it.each([
+			['the mock data file', all, orgWith('it-IT'), 'de-DE'],
+			['the template entry', { template: 'en-GB', project: 'fr-FR' }, orgWith('it-IT'), 'en-GB'],
+			['the manifest', { project: 'fr-FR' }, orgWith('it-IT'), 'fr-FR'],
+			['the organization', {}, orgWith('it-IT'), 'it-IT'],
+			['en-US: the organization has no default', {}, orgWith(null), 'en-US'],
+			['en-US: a default that is not a string', {}, orgWith(42), 'en-US'],
+			['en-US: the organization is unreachable', {}, orgFails(new NetworkError('x')), 'en-US'],
+			[
+				'en-US: the organization is refused',
+				{},
+				orgFails(new ApiError('FORBIDDEN', 403, 'no')),
+				'en-US',
+			],
+			[
+				'the template entry: a mock locale that is not a string',
+				{ mock: 42, template: 'en-GB' },
+				orgWith('it-IT'),
+				'en-GB',
+			],
+			[
+				'the template entry: an empty mock locale',
+				{ mock: '', template: 'en-GB' },
+				orgWith('it-IT'),
+				'en-GB',
+			],
+		])('renders in the locale of %s', async (_label, levels, getOrganization, expected) => {
+			await setupLocales(levels);
+			const draftCalls: RenderCall[] = [];
+			await start(undefined, { apiClient: makeStubClient({ draftCalls, getOrganization }) });
+			expect(draftCalls[0].payload.locale).toBe(expected);
+		});
+
+		it('takes the entry of the template it renders', async () => {
+			await setupTemplate(projectDir, 'invoice', { mock: { data: {} } });
+			await setupTemplate(projectDir, 'report', { mock: { data: {} } });
+			const manifest = await readManifest(projectDir);
+			manifest.locale = 'fr-FR';
+			manifest.templates![1].locale = 'en-GB';
+			await writeManifest(projectDir, manifest);
+
+			const draftCalls: RenderCall[] = [];
+			await start('report', { apiClient: makeStubClient({ draftCalls }) });
+			expect(draftCalls[0].payload).toMatchObject({ template: 'report', locale: 'en-GB' });
+		});
+
+		it('asks the organization once a session, and again after it was unreachable', async () => {
+			await setupLocales({});
+			const answers: Array<() => Promise<string | null>> = [
+				async () => {
+					throw new NetworkError('offline');
+				},
+				async () => 'it-IT',
+			];
+			let asked = 0;
+			const draftCalls: RenderCall[] = [];
+			const { factory, getController } = createManualWatcherFactory();
+			await start(undefined, {
+				apiClient: makeStubClient({
+					draftCalls,
+					getOrganization: async (session, orgId) => {
+						expect([session, orgId]).toEqual(['sess-tok', ORG.id]);
+						return { ...ORG, defaultLocale: await answers[asked++]() };
+					},
+				}),
+				watcherFactory: factory,
+			});
+			for (const renders of [2, 3]) {
+				getController().emit(['templates/invoice/invoice.html']);
+				await waitFor(() => draftCalls.length === renders, `draft render ${renders}`);
+			}
+
+			expect(draftCalls.map((call) => call.payload.locale)).toEqual([
+				'en-US',
+				'it-IT',
+				'it-IT',
+			]);
+			expect(asked).toBe(2);
 		});
 	});
 
