@@ -387,6 +387,20 @@ poli dev -d ./big.json   # render every template against your own data
 | `--no-preview`       | preview            | Only sync: see [`poli dev --no-preview`](#poli-dev---no-preview). |
 | `[template]`         | first in manifest  | Which template to show first.                               |
 
+The draft renders in the first locale set, in the order the API and the
+desktop editor use, so dates, numbers, amounts and `<poli-page-numbers />`
+match a production render:
+
+1. the data file's `locale` (the mock, or `--data`; in production, the render call's `locale`);
+2. the template entry's `locale` (`templates[].locale`);
+3. the manifest's top-level `locale`;
+4. the organization's default locale, asked once per session and skipped
+   without a word when it cannot be read (offline, a server error or a rate
+   limit: asked again on the next render);
+5. `en-US`.
+
+A `locale` in the data file that is not a string is ignored.
+
 The served page gives you:
 
 - **A template switcher.** By default the view *follows the most recently
@@ -652,6 +666,7 @@ Exit codes: `0` when at least one document matches (and, with `--data`, the data
   "project": {
     "name": "my-invoices"
   },
+  "locale": "fr-FR",
   "fonts": [
     {
       "family": "Inter",
@@ -665,7 +680,8 @@ Exit codes: `0` when at least one document matches (and, with `--data`, the data
       "template": "invoice.html",
       "mock": "invoice.json",
       "format": "A4",
-      "orientation": "portrait"
+      "orientation": "portrait",
+      "locale": "en-GB"
     }
   ],
   "cloud": {
@@ -683,6 +699,9 @@ Each `templates[]` entry is checked when the manifest is read, and a bad value f
 - `template`, `mock` — paths relative to `templates/<name>/`, made of segments of letters, digits, `.`, `_` and `-`, each starting with a letter or digit (no `..`, absolute path, `\`, `?`, `#` or `%`). The files are read only when they resolve inside the project, symlinks included.
 - `format` (default `A4`) — one of `A3`, `A4`, `A5`, `A6`, `B4`, `B5`, `Letter`, `Legal`, `Tabloid`, `Statement`, `Executive`, `Folio`, in any letter case.
 - `orientation` (default `portrait`) — `portrait` or `landscape`, in any letter case.
+- `locale` (optional) — the template's render locale, see below.
+
+`locale`, at the top level (the project's) and in a `templates[]` entry, is a BCP 47 language tag of at most 35 characters (`en-US`, `fr-FR`, `zh-Hant-TW`); any other value makes the manifest invalid (`Invalid poli-page.json — templates[0].locale: expected a BCP 47 language tag …`), as the API refuses it on a publish or a draft sync. A render takes the first locale set: the render call's (the mock's `locale` for [`poli dev`](#poli-dev-template)), the template entry's, the project's, the organization's default, then `en-US`.
 
 The `cloud:` block is written by `poli link`, removed by `poli unlink`. **No API keys here** — the credentials file (or `POLI_PAGE_API_KEY`) carries the secret.
 

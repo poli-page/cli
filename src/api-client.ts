@@ -515,6 +515,15 @@ export interface MeResponse {
 	} | null;
 }
 
+/** `GET /api/organizations/:orgId`: the fields the CLI reads. */
+export interface OrganizationDetail {
+	id: string;
+	name: string;
+	slug: string;
+	/** The locale a render falls back to; absent from an API that predates it. */
+	defaultLocale?: string | null;
+}
+
 export interface ProjectSummary {
 	id: string;
 	name: string;
@@ -542,6 +551,8 @@ export interface ApiClient {
 	/** `POST /api/auth/sign-out`: revokes the session server-side. */
 	signOut(session: string): Promise<void>;
 	getOrganizations(session: string): Promise<Array<{ id: string; name: string; slug: string }>>;
+	/** `GET /api/organizations/:orgId`: one organization, with its default locale. */
+	getOrganization(session: string, orgId: string): Promise<OrganizationDetail>;
 	/**
 	 * The projects the caller can see. `access` and `role` are absent from an
 	 * API older than project-level access.
@@ -738,6 +749,14 @@ export function createApiClient(baseUrl?: string): ApiClient {
 			return response.json() as Promise<
 				Array<{ id: string; name: string; slug: string }>
 			>;
+		},
+
+		async getOrganization(session, orgId) {
+			const response = await request(
+				`/api/organizations/${idSegment(orgId, 'organization')}`,
+				{ headers: { Authorization: `Bearer ${session}` } }
+			);
+			return response.json() as Promise<OrganizationDetail>;
 		},
 
 		async listProjects(session, orgId) {

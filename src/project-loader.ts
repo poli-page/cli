@@ -16,6 +16,8 @@ export interface TemplateEntry {
 	mock: string;
 	format: string;
 	orientation: string;
+	/** `templates[].locale`; the manifest's top-level `locale` is not folded in. */
+	locale?: string;
 }
 
 export interface LoadedTemplate {
@@ -51,6 +53,7 @@ export function findTemplate(
 		mock: entry.mock,
 		format: entry.format ?? 'A4',
 		orientation: entry.orientation ?? 'portrait',
+		...(entry.locale !== undefined ? { locale: entry.locale } : {}),
 	};
 }
 
