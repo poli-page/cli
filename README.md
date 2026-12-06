@@ -219,6 +219,8 @@ poli new quote --from-template structures/blank
 
 Run without `--from-template` in an interactive shell to be prompted for a collection/template. If you decline the prompt (or run in CI without the flag), the command falls back to **`structures/blank`** — the minimal blank template — rather than erroring out. Pass `--from-template <coll>/<tpl>` to pick anything else explicitly.
 
+When a font or image of the template would land on a project file with different content (say an `assets/images/logo.png` of another template), the command asks in a terminal (stdin and stdout TTYs): keep the project's file (the default), replace it with the template's, or, for a font, keep both (the template's is written under a numbered name, `inter-2.woff2`, and the manifest's font entry points to it). An image has only the first two: the template's HTML references it by its name. Without a terminal (CI, piped), it keeps the project's file and prints a warning. A file with the same content is never asked about. `poli init --with-template` does the same.
+
 Flags:
 
 - `--from-template <ref>` — collection/template. Skips the interactive prompt.

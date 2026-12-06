@@ -11,6 +11,7 @@ import {
 	type TemplateSource,
 } from '../template-importer.js';
 import {
+	assetConflictHandler,
 	promptForStarterTemplate,
 	type TemplatePromptResult,
 } from '../template-prompt.js';
@@ -140,6 +141,7 @@ export function registerNewCommand(program: Command) {
 					format: opts.format,
 					orientation: opts.orientation,
 					noCache: opts.cache === false,
+					onConflict: assetConflictHandler(),
 				});
 				console.log(chalk.green(`✓ Template imported at ${templateDir}`));
 				console.log();

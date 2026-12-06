@@ -1,5 +1,7 @@
 import {
 	fetchTemplateIndex,
+	type ConflictHandler,
+	type ConflictResolution,
 	type FetchOptions,
 	type TemplateIndex,
 	type TemplateRef,
@@ -152,4 +154,37 @@ export async function inputPrompt(args: {
 }): Promise<string> {
 	const { input } = await import('@inquirer/prompts');
 	return input({ message: args.message, default: args.default });
+}
+
+/**
+ * Asks what to do with an imported font or image when the project already
+ * has a different file at its path: keep the project's (the default),
+ * replace it, or, for a font, keep both (the template's under a numbered
+ * name). An image has no keep-both: the importer renames a font's manifest
+ * entry, but the template HTML would still reference the image's old name.
+ */
+export const assetConflictPrompt: ConflictHandler = async (info) => {
+	const { select } = await import('@inquirer/prompts');
+	return select<ConflictResolution>({
+		message: `The template's ${info.type} "${info.filename}" differs from the one at ${info.destPath}.`,
+		choices: [
+			{ name: "Keep the project's file", value: 'skip' },
+			{ name: "Replace it with the template's", value: 'overwrite' },
+			...(info.type === 'font'
+				? [{ name: "Keep both (the template's under a numbered name)", value: 'duplicate' as const }]
+				: []),
+		],
+		default: 'skip',
+	});
+};
+
+/**
+ * The asset-conflict handler of a template import: the prompt when someone
+ * can answer (stdin and stdout are terminals), otherwise none, and the
+ * import keeps the project's file with a warning.
+ */
+export function assetConflictHandler(
+	interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY)
+): ConflictHandler | undefined {
+	return interactive ? assetConflictPrompt : undefined;
 }

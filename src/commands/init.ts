@@ -21,7 +21,11 @@ import {
 	type Fetcher,
 	type TemplateSource,
 } from '../template-importer.js';
-import { promptForStarterTemplate, type TemplatePromptResult } from '../template-prompt.js';
+import {
+	assetConflictHandler,
+	promptForStarterTemplate,
+	type TemplatePromptResult,
+} from '../template-prompt.js';
 import { errorToExitCode, ExitCode } from '../exit-codes.js';
 import { shouldEmitJson } from '../output.js';
 import { resolveWritable, safeWriteFile } from '../security/paths.js';
@@ -417,6 +421,7 @@ export function registerInitCommand(program: Command) {
 					templateName: opts.templateName,
 					source: opts.source,
 					noCache: opts.cache === false,
+					onConflict: assetConflictHandler(),
 				});
 				console.log(chalk.green(`✓ Project created at ${projectDir}`));
 				console.log();
