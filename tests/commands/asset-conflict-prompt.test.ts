@@ -44,27 +44,33 @@ describe('assetConflictPrompt', () => {
 		selectMock.mockReset();
 	});
 
-	it('offers keep, replace or keep both, keeping the project file by default', async () => {
-		selectMock.mockResolvedValue('duplicate');
+	const KEEP = { name: "Keep the project's file", value: 'skip' };
+	const REPLACE = { name: "Replace it with the template's", value: 'overwrite' };
+	const BOTH = { name: "Keep both (the template's under a numbered name)", value: 'duplicate' };
+
+	// Keep both only for a font: the manifest's font entry is renamed to the
+	// numbered copy, while the template HTML would still reference the image's
+	// original name.
+	it.each([
+		['font', 'inter.woff2', [KEEP, REPLACE, BOTH]],
+		['image', 'logo.png', [KEEP, REPLACE]],
+	] as const)('asks about a %s, keeping the project file by default', async (type, filename, choices) => {
+		selectMock.mockResolvedValue('overwrite');
 
 		const answer = await assetConflictPrompt({
-			type: 'image',
-			filename: 'logo.png',
-			destPath: '/p/assets/images/logo.png',
+			type,
+			filename,
+			destPath: `/p/${filename}`,
 			sourceContent: Buffer.from('a'),
 			destContent: Buffer.from('b'),
 		});
 
-		expect(answer).toBe('duplicate');
+		expect(answer).toBe('overwrite');
 		const [config] = selectMock.mock.calls[0]!;
 		expect(config.message).toBe(
-			'The template\'s image "logo.png" differs from the one at /p/assets/images/logo.png.'
+			`The template's ${type} "${filename}" differs from the one at /p/${filename}.`
 		);
-		expect(config.choices).toEqual([
-			{ name: "Keep the project's file", value: 'skip' },
-			{ name: "Replace it with the template's", value: 'overwrite' },
-			{ name: "Keep both (the template's under a numbered name)", value: 'duplicate' },
-		]);
+		expect(config.choices).toEqual(choices);
 		expect(config.default).toBe('skip');
 	});
 

@@ -159,7 +159,9 @@ export async function inputPrompt(args: {
 /**
  * Asks what to do with an imported font or image when the project already
  * has a different file at its path: keep the project's (the default),
- * replace it, or keep both (the template's under a numbered name).
+ * replace it, or, for a font, keep both (the template's under a numbered
+ * name). An image has no keep-both: the importer renames a font's manifest
+ * entry, but the template HTML would still reference the image's old name.
  */
 export const assetConflictPrompt: ConflictHandler = async (info) => {
 	const { select } = await import('@inquirer/prompts');
@@ -168,7 +170,9 @@ export const assetConflictPrompt: ConflictHandler = async (info) => {
 		choices: [
 			{ name: "Keep the project's file", value: 'skip' },
 			{ name: "Replace it with the template's", value: 'overwrite' },
-			{ name: "Keep both (the template's under a numbered name)", value: 'duplicate' },
+			...(info.type === 'font'
+				? [{ name: "Keep both (the template's under a numbered name)", value: 'duplicate' as const }]
+				: []),
 		],
 		default: 'skip',
 	});
