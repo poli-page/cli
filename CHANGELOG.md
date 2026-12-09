@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Ctrl+C stops `poli login` while it waits for the browser** ("Waiting for authorization…"), and ends the `poli link` and `poli documents thumbnails` spinners. The spinner put the terminal in raw mode and swallowed the keystroke, so the wait could only end at the 10-minute code expiry. Login now stops with `Login cancelled.` (#95)
+
 ## [0.14.0] - 2026-12-05
 
 ### Added

@@ -10,9 +10,16 @@ import {
 import { readCloudLink } from '../manifest.js';
 import { resolveAuth } from '../auth.js';
 import { createApiClient, type ApiClient, type MeResponse } from '../api-client.js';
-import { apiOrigin, assertTrustedApiOrigin, DEFAULT_API_URL, assertVerificationUrl, getLoginApiUrl } from '../api-origin.js';
+import {
+	apiOrigin,
+	assertTrustedApiOrigin,
+	DEFAULT_API_URL,
+	assertVerificationUrl,
+	getLoginApiUrl,
+} from '../api-origin.js';
 import { errorToExitCode, ExitCode, UsageError } from '../exit-codes.js';
 import { shouldEmitJson } from '../output.js';
+import { startSpinner } from '../spinner.js';
 
 export interface DeviceLoginOptions {
 	apiClient?: ApiClient;
@@ -47,9 +54,10 @@ export class DeviceLoginExpiredError extends Error {
 }
 
 export async function executeDeviceLogin(
-	options: DeviceLoginOptions = {},
+	options: DeviceLoginOptions = {}
 ): Promise<StoredCredentials> {
-	const apiUrl = options.apiUrl === undefined ? undefined : assertTrustedApiOrigin(options.apiUrl);
+	const apiUrl =
+		options.apiUrl === undefined ? undefined : assertTrustedApiOrigin(options.apiUrl);
 	if (apiUrl !== undefined && apiUrl !== apiOrigin()) {
 		throw new UsageError(`Cannot store ${apiUrl}: this login talks to ${apiOrigin()}.`);
 	}
@@ -89,7 +97,13 @@ export async function executeDeviceLogin(
 			resolve = r;
 			timer = setTimeout(r, ms);
 		});
-		return { promise, abort: () => { clearTimeout(timer); resolve(); } };
+		return {
+			promise,
+			abort: () => {
+				clearTimeout(timer);
+				resolve();
+			},
+		};
 	}
 
 	let currentSleep: { abort: () => void } | null = null;
@@ -135,7 +149,9 @@ export async function executeDeviceLogin(
 			}
 
 			if (result.status === 'expired') {
-				throw new DeviceLoginExpiredError('Device authorization expired. Please try again.');
+				throw new DeviceLoginExpiredError(
+					'Device authorization expired. Please try again.'
+				);
 			}
 		}
 
@@ -205,9 +221,7 @@ export type WhoamiResult =
 			orgs: Array<{ id: string; slug: string; name: string }>;
 	  };
 
-export async function executeWhoami(
-	options: WhoamiOptions = {}
-): Promise<WhoamiResult> {
+export async function executeWhoami(options: WhoamiOptions = {}): Promise<WhoamiResult> {
 	const cwd = options.cwd ?? process.cwd();
 
 	const manifestOrgId = (await readCloudLink(cwd))?.orgId;
@@ -228,9 +242,7 @@ export async function executeWhoami(
 					orgs = await client.getOrganizations(sessionFor(credentials));
 				} catch {
 					// 401 / network / API issue — the session is no longer usable.
-					throw new Error(
-						'Not logged in. Run `poli login` or set POLI_PAGE_API_KEY.'
-					);
+					throw new Error('Not logged in. Run `poli login` or set POLI_PAGE_API_KEY.');
 				}
 				return { mode: 'session-no-org', user: credentials.user, orgs };
 			}
@@ -251,10 +263,9 @@ export function registerAuthCommands(program: Command) {
 		.description('Authenticate with Poli Page')
 		.action(async () => {
 			const { default: chalk } = await import('chalk');
-			const { default: ora } = await import('ora');
 
 			console.log(chalk.dim(`Logging in to ${new URL(apiOrigin()).host}`));
-			const spinner = ora('Opening browser for authentication…').start();
+			const spinner = await startSpinner('Opening browser for authentication…');
 
 			try {
 				const credentials = await executeDeviceLogin({
@@ -264,15 +275,9 @@ export function registerAuthCommands(program: Command) {
 						spinner.start('Opening browser for authentication…');
 					},
 					onUserCode: (userCode, verificationUrl) => {
-						spinner.info(
-							chalk.cyan(`Your code: ${chalk.bold(userCode)}`)
-						);
-						console.log(
-							chalk.dim(`  Opening ${verificationUrl}`)
-						);
-						console.log(
-							chalk.dim('  Complete sign-in in your browser.\n')
-						);
+						spinner.info(chalk.cyan(`Your code: ${chalk.bold(userCode)}`));
+						console.log(chalk.dim(`  Opening ${verificationUrl}`));
+						console.log(chalk.dim('  Complete sign-in in your browser.\n'));
 						spinner.start('Waiting for authorization…');
 					},
 					onPollTick: () => {
@@ -288,9 +293,7 @@ export function registerAuthCommands(program: Command) {
 					)
 				);
 			} catch (error) {
-				spinner.fail(
-					chalk.red(error instanceof Error ? error.message : 'Login failed')
-				);
+				spinner.fail(chalk.red(error instanceof Error ? error.message : 'Login failed'));
 				process.exitCode = errorToExitCode(error);
 			}
 		});
@@ -368,9 +371,7 @@ export function registerAuthCommands(program: Command) {
 							: count === 1
 								? result.orgs[0].slug
 								: `${count} organizations: ${result.orgs.map((o) => o.slug).join(', ')}`;
-					console.log(
-						`${chalk.bold(email)} (session, ${chalk.cyan(orgList)})`
-					);
+					console.log(`${chalk.bold(email)} (session, ${chalk.cyan(orgList)})`);
 					if (count > 0) {
 						console.log(
 							chalk.dim(
