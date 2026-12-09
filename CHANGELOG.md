@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-09
+
+### Added
+- **`poli new` and `poli init --with-template` ask what to do when a template font or image would replace a different project file**, in a terminal: keep the project's file (the default), replace it with the template's, or, for a font only, keep both under a numbered name. Without a terminal (stdin or stdout not a TTY) the project's file is kept with a warning, as before. (#85)
+
+### Changed
+- **Behaviour change: `poli dev` renders the draft in the locale the API and the desktop editor use**: the data file's `locale` (the mock, or `--data`), then the template entry's (`templates[].locale`), the manifest's, the organization's default, then `en-US`. It used to send only the data file's `locale`, so a template whose data file had none rendered in `en-US` whatever the manifest said. The organization's default is asked once a session, and again on the next render after a network error, a 5xx or a 429. (#92)
+- **Behaviour change: a `locale` in `poli-page.json` that is not a BCP 47 language tag of at most 35 characters makes the manifest invalid** (`Invalid poli-page.json — locale: expected a BCP 47 language tag such as "en-US" …`), at the top level and in a `templates[]` entry, in every command that reads the manifest. The API already refused it on a publish or a draft sync. (#92)
+
 ### Fixed
 - **Ctrl+C stops `poli login` while it waits for the browser** ("Waiting for authorization…"), and ends the `poli link` and `poli documents thumbnails` spinners. The spinner put the terminal in raw mode and swallowed the keystroke, so the wait could only end at the 10-minute code expiry. Login now stops with `Login cancelled.` (#95)
 
@@ -529,7 +538,8 @@ auth improvements.
 - `poli versions list` / `poli versions download` — manage published versions.
 - `poli thumbnail` — generate page thumbnail images via the cloud API.
 
-[Unreleased]: https://github.com/poli-page/cli/compare/v0.14.0...HEAD
+[Unreleased]: https://github.com/poli-page/cli/compare/v0.15.0...HEAD
+[0.15.0]: https://github.com/poli-page/cli/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/poli-page/cli/compare/v0.13.1...v0.14.0
 [0.13.1]: https://github.com/poli-page/cli/compare/v0.13.0...v0.13.1
 [0.13.0]: https://github.com/poli-page/cli/compare/v0.12.0...v0.13.0
