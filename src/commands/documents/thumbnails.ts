@@ -12,6 +12,7 @@ import { errorToExitCode } from '../../exit-codes.js';
 import { shouldEmitJson } from '../../output.js';
 import { resolveInside, resolveWritable, safeWriteFile } from '../../security/paths.js';
 import { assertDocumentId } from './document-id.js';
+import { startSpinner } from '../../spinner.js';
 
 export interface DocumentsThumbnailsOptions {
 	cwd?: string;
@@ -147,10 +148,11 @@ export function registerDocumentsThumbnailsCommand(documents: Command): void {
 				}
 			) => {
 				const { default: chalk } = await import('chalk');
-				const { default: ora } = await import('ora');
 
 				const emitJson = shouldEmitJson(opts);
-				const spinner = emitJson ? null : ora(`Generating thumbnails for ${id}…`).start();
+				const spinner = emitJson
+					? null
+					: await startSpinner(`Generating thumbnails for ${id}…`);
 				try {
 					const results = await executeDocumentsThumbnails(id, {
 						width: opts.width,

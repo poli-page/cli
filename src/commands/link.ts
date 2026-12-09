@@ -2,12 +2,7 @@ import { Command } from 'commander';
 import { readProjectManifest, readProjectManifestJson, writeManifest } from '../manifest.js';
 import { parseManifestWithoutCloud } from '../manifest.schema.js';
 import { getSessionToken, readCredentials, sessionFor } from '../credentials.js';
-import {
-	ApiError,
-	createApiClient,
-	type ApiClient,
-	type ProjectAccess,
-} from '../api-client.js';
+import { ApiError, createApiClient, type ApiClient, type ProjectAccess } from '../api-client.js';
 import { collectProjectPayload } from '../project-loader.js';
 import { listProjectFiles } from '../project-sync.js';
 import {
@@ -21,6 +16,8 @@ import { forgetBases } from '../draft-bases.js';
 import { errorToExitCode, ExitCode, UsageError } from '../exit-codes.js';
 import { oneLine } from '../output.js';
 import { toKebabCase } from '../slug.js';
+import { startSpinner } from '../spinner.js';
+import type { Ora } from 'ora';
 
 export interface LinkOptions {
 	cwd?: string;
@@ -306,9 +303,8 @@ export function registerLinkCommands(program: Command) {
 				team?: string;
 			}) => {
 				const { default: chalk } = await import('chalk');
-				const { default: ora } = await import('ora');
 
-				let spinner: ReturnType<typeof ora> | undefined;
+				let spinner: Ora | undefined;
 				try {
 					// Refused before any request.
 					const accessFlags = parseAccessFlags(opts);
@@ -349,7 +345,7 @@ export function registerLinkCommands(program: Command) {
 						}
 					}
 
-					spinner = ora('Linking project...').start();
+					spinner = await startSpinner('Linking project...');
 					const linked = await executeLink({
 						orgSlug,
 						apiClient: client,
