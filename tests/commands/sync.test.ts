@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { executeSync, runSync } from '../../src/commands/sync.js';
 import { createProgram } from '../../src/program.js';
-import { writeCredentials } from '../../src/credentials.js';
+import { seedSession } from '../helpers/session.js';
 import { recordLink } from '../../src/cloud-link.js';
 import { readPending } from '../../src/draft-bases.js';
 import { MANIFEST_FILENAME } from '../../src/constants.js';
@@ -41,8 +41,8 @@ describe('poli sync', () => {
 		await mkdir(join(dir, 'templates', 'invoice'), { recursive: true });
 		await writeFile(join(dir, INVOICE), '<h1>v1</h1>');
 		await writeFile(join(dir, 'tailwind.css'), 'body{}');
-		await writeCredentials(
-			{ session: 'sess-tok', user: { id: 'u', name: 'X', email: 'x@x.com' }, orgs: {} },
+		await seedSession(
+			{ session: 'sess-tok', user: { id: 'u', name: 'X', email: 'x@x.com' } },
 			home
 		);
 		await recordLink(dir, PROJECT_ID, home);

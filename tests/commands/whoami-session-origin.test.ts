@@ -11,7 +11,7 @@ vi.mock('../../src/credentials.js', async (importOriginal) => ({
 
 const { executeWhoami } = await import('../../src/commands/auth.js');
 
-const user = { id: 'user_1', name: 'Xavier', email: 'xavier@test.com' };
+const email = 'xavier@test.com';
 
 describe('poli whoami, session without a linked project', () => {
 	afterEach(() => {
@@ -22,18 +22,26 @@ describe('poli whoami, session without a linked project', () => {
 		// resolveAuth reads a default-origin session; a concurrent login then
 		// replaces it with one from another API before the fallback rereads it.
 		readCredentials
-			.mockResolvedValueOnce({ session: 'default-session', user, orgs: {} })
 			.mockResolvedValueOnce({
-				session: 'staging-session',
+				origin: 'https://api.poli.page',
+				email,
+				tokenStore: 'file',
+				session: 'default-session',
+			})
+			.mockResolvedValueOnce({
 				origin: 'https://staging.poli.page',
-				user,
-				orgs: {},
+				email,
+				tokenStore: 'file',
+				session: 'staging-session',
 			});
 		const getOrganizations = vi.fn(async () => []);
 
 		await expect(
 			executeWhoami({ cwd: '/nonexistent', apiClient: createFakeApiClient({ getOrganizations }) })
-		).rejects.toThrow(/Not logged in/);
+		).rejects.toMatchObject({
+			message: expect.stringMatching(/issued by https:\/\/staging\.poli\.page/),
+			exitCode: 4,
+		});
 		expect(getOrganizations).not.toHaveBeenCalled();
 	});
 });

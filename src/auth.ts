@@ -1,4 +1,9 @@
-import { readCredentials, sessionFor } from './credentials.js';
+import {
+	assertSessionOrigin,
+	hasStoredSession,
+	readCredentials,
+	sessionFor,
+} from './credentials.js';
 
 export type AuthContext =
 	| { mode: 'session'; session: string; authorization: string; orgIdHeader: string }
@@ -29,25 +34,27 @@ const API_KEY = /^pp_(?=[a-z][a-z0-9-]{0,19}_)[a-z][a-z0-9]*(?:-[a-z0-9]+)*_[0-9
 export async function resolveAuth(options: ResolveAuthOptions = {}): Promise<AuthContext> {
 	const envKey = process.env.POLI_PAGE_API_KEY;
 	const credentials = await readCredentials(options.homeDir);
+	const sessionStored = hasStoredSession(credentials);
 	if (envKey) {
 		if (!API_KEY.test(envKey)) {
 			throw new Error(
-				`POLI_PAGE_API_KEY must be a Poli Page API key: \`pp_<environment>_…\` (e.g. \`pp_sandbox_…\`, \`pp_live_…\`), the environment name followed by 32 lowercase hex characters.${credentials?.session ? ` ${SESSION_IGNORED_HINT}` : ''}`
+				`POLI_PAGE_API_KEY must be a Poli Page API key: \`pp_<environment>_…\` (e.g. \`pp_sandbox_…\`, \`pp_live_…\`), the environment name followed by 32 lowercase hex characters.${sessionStored ? ` ${SESSION_IGNORED_HINT}` : ''}`
 			);
 		}
 		return {
 			mode: 'api-key',
 			authorization: `Bearer ${envKey}`,
 			environment: envKey.slice('pp_'.length, envKey.indexOf('_', 'pp_'.length)),
-			...(credentials?.session ? { sessionIgnored: true as const } : {}),
+			...(sessionStored ? { sessionIgnored: true as const } : {}),
 		};
 	}
 
-	if (credentials?.session) {
-		const session = sessionFor(credentials);
+	if (credentials && sessionStored) {
+		assertSessionOrigin(credentials);
 		if (!options.manifestOrgId) {
 			throw new Error("This folder isn't linked to a cloud project. Run `poli link` first.");
 		}
+		const session = await sessionFor(credentials, options.homeDir);
 		return {
 			mode: 'session',
 			session,

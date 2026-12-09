@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { createProgram } from '../../src/program.js';
-import { writeCredentials } from '../../src/credentials.js';
+import { seedSession } from '../helpers/session.js';
 import type {
 	EnvironmentInfo,
 	ProjectEnvironmentState,
@@ -144,11 +144,10 @@ function linkProject(manifest: unknown = LINKED_MANIFEST) {
 beforeEach(async () => {
 	projectDir = await mkdtemp(join(tmpdir(), 'poli-env-'));
 	fakeHome = await mkdtemp(join(tmpdir(), 'poli-env-home-'));
-	await writeCredentials(
+	await seedSession(
 		{
 			session: 'session-token',
 			user: { id: 'u1', name: 'X', email: 'x@x' },
-			orgs: {},
 		},
 		fakeHome
 	);

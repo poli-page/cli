@@ -1,53 +1,128 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { chmod, mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
 	readCredentials,
-	writeCredentials,
+	saveSession,
 	clearCredentials,
-	updateOrgKeys,
+	forgetSession,
 	getSessionToken,
-	getApiKey,
-	type StoredCredentials,
+	hasStoredSession,
+	KeychainReadError,
+	NO_KEYCHAIN_WARNING,
 } from '../src/credentials.js';
-import { CREDENTIALS_DIR, CREDENTIALS_FILENAME } from '../src/constants.js';
+import {
+	CREDENTIALS_DIR,
+	CREDENTIALS_FILENAME,
+	NO_KEYCHAIN_WARNING_FILENAME,
+} from '../src/constants.js';
+import { ExitCode } from '../src/exit-codes.js';
+import { KEYCHAIN_SERVICE } from '../src/keychain.js';
+import { fakeKeyring } from './helpers/fake-keyring.js';
 import { readOnlyDirBlocksUnlink } from './helpers/dir-permissions.js';
+
+const ORIGIN = 'https://api.poli.page';
+const DEVELOP = 'https://api-develop.poli.page';
+const LOGIN = { origin: ORIGIN, email: 'xavier@test.com', session: 'test-session-token' };
 
 describe('credentials', () => {
 	let fakeHome: string;
+	let errors: string[];
 
-	const mockCredentials: StoredCredentials = {
-		session: 'test-session-token',
+	const credentialsPath = () => join(fakeHome, CREDENTIALS_DIR, CREDENTIALS_FILENAME);
+	const readFileJson = async () => JSON.parse(await readFile(credentialsPath(), 'utf-8'));
+	const writeFileJson = async (content: unknown) => {
+		await mkdir(join(fakeHome, CREDENTIALS_DIR), { recursive: true, mode: 0o700 });
+		await writeFile(credentialsPath(), JSON.stringify(content, null, '\t') + '\n', {
+			mode: 0o600,
+		});
+	};
+	const warnings = () => errors.filter((line) => line === NO_KEYCHAIN_WARNING);
+
+	/** A file written by a CLI before the keychain (version 1). */
+	const V1_FILE = {
+		apiUrl: DEVELOP,
+		origin: DEVELOP,
+		session: 'v1-token',
 		user: { id: 'user_1', name: 'Xavier', email: 'xavier@test.com' },
-		orgs: {
-			'acme-corp': {
-				testKey: 'pp_test_abc123',
-				liveKey: 'pp_live_xyz789',
-			},
-		},
+		orgs: { 'acme-corp': { testKey: 'pp_test_abc123', liveKey: 'pp_live_xyz789' } },
 	};
 
 	beforeEach(async () => {
 		fakeHome = await mkdtemp(join(tmpdir(), 'poli-creds-'));
+		errors = [];
+		vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+			errors.push(args.map(String).join(' '));
+		});
 	});
 
 	afterEach(async () => {
+		vi.restoreAllMocks();
+		vi.useRealTimers();
 		await rm(fakeHome, { recursive: true, force: true });
 	});
 
-	describe('writeCredentials / readCredentials', () => {
-		it('should write and read credentials', async () => {
-			await writeCredentials(mockCredentials, fakeHome);
-			const read = await readCredentials(fakeHome);
-			expect(read).toEqual(mockCredentials);
+	describe('saveSession (poli login)', () => {
+		it('writes the token to the keychain entry of the origin and a version 2 file without it', async () => {
+			expect(await saveSession({ ...LOGIN, apiUrl: ORIGIN }, fakeHome)).toBe('keychain');
+
+			expect(fakeKeyring.get(KEYCHAIN_SERVICE, ORIGIN)).toBe('test-session-token');
+			const file = await readFileJson();
+			expect(file).toEqual({
+				version: 2,
+				origin: ORIGIN,
+				apiUrl: ORIGIN,
+				email: 'xavier@test.com',
+				tokenStore: 'keychain',
+			});
+			expect(JSON.stringify(file)).not.toContain('test-session-token');
+			expect(errors).toEqual([]);
 		});
 
-		it('should create the .polipage directory if needed', async () => {
-			await writeCredentials(mockCredentials, fakeHome);
-			const dir = join(fakeHome, CREDENTIALS_DIR);
-			const stats = await stat(dir);
-			expect(stats.isDirectory()).toBe(true);
+		it('keeps the token in the file with tokenStore "file" and warns when the keychain is refused', async () => {
+			fakeKeyring.available = false;
+
+			expect(await saveSession(LOGIN, fakeHome)).toBe('file');
+
+			expect(await readFileJson()).toEqual({
+				version: 2,
+				origin: ORIGIN,
+				email: 'xavier@test.com',
+				tokenStore: 'file',
+				session: 'test-session-token',
+			});
+			expect(warnings()).toHaveLength(1);
+		});
+
+		it('keeps the token in the file when the keychain gives back another value', async () => {
+			fakeKeyring.readBackOverride = 'something-else';
+
+			expect(await saveSession(LOGIN, fakeHome)).toBe('file');
+			expect((await readFileJson()).session).toBe('test-session-token');
+			expect(warnings()).toHaveLength(1);
+		});
+
+		it('warns at every login, even one made the same day as the last warning', async () => {
+			fakeKeyring.available = false;
+			await saveSession(LOGIN, fakeHome);
+			await saveSession(LOGIN, fakeHome);
+			expect(warnings()).toHaveLength(2);
+		});
+
+		it('deletes the previous origin entry on a login to another origin', async () => {
+			await saveSession({ ...LOGIN, origin: DEVELOP, session: 'develop-token' }, fakeHome);
+			await saveSession(LOGIN, fakeHome);
+
+			expect(fakeKeyring.get(KEYCHAIN_SERVICE, DEVELOP)).toBeUndefined();
+			expect(fakeKeyring.get(KEYCHAIN_SERVICE, ORIGIN)).toBe('test-session-token');
+		});
+
+		it('replaces the token of the same origin', async () => {
+			await saveSession({ ...LOGIN, session: 'old' }, fakeHome);
+			await saveSession({ ...LOGIN, session: 'new' }, fakeHome);
+			expect(fakeKeyring.get(KEYCHAIN_SERVICE, ORIGIN)).toBe('new');
+			expect(await getSessionToken(fakeHome, ORIGIN)).toBe('new');
 		});
 
 		describe('permissions', () => {
@@ -61,112 +136,295 @@ describe('credentials', () => {
 				process.umask(previousUmask);
 			});
 
-			it('should write the file as 0600 in a 0700 directory regardless of umask', async () => {
-				await writeCredentials(mockCredentials, fakeHome);
+			it('writes the file as 0600 in a 0700 directory regardless of umask', async () => {
+				await saveSession(LOGIN, fakeHome);
 				const dir = join(fakeHome, CREDENTIALS_DIR);
 				expect((await stat(dir)).mode & 0o777).toBe(0o700);
-				expect((await stat(join(dir, CREDENTIALS_FILENAME))).mode & 0o777).toBe(0o600);
+				expect((await stat(credentialsPath())).mode & 0o777).toBe(0o600);
 			});
 
-			it('should tighten an existing directory and file', async () => {
+			it('tightens an existing directory and file', async () => {
 				const dir = join(fakeHome, CREDENTIALS_DIR);
-				const path = join(dir, CREDENTIALS_FILENAME);
 				await mkdir(dir, { mode: 0o755 });
-				await writeFile(path, '{}\n', { mode: 0o644 });
-				await writeCredentials(mockCredentials, fakeHome);
+				await writeFile(credentialsPath(), '{}\n', { mode: 0o644 });
+				await saveSession(LOGIN, fakeHome);
 				expect((await stat(dir)).mode & 0o777).toBe(0o700);
-				expect((await stat(path)).mode & 0o777).toBe(0o600);
+				expect((await stat(credentialsPath())).mode & 0o777).toBe(0o600);
+			});
+		});
+	});
+
+	describe('the keychain entry shared with the editor', () => {
+		const platform = process.platform;
+
+		afterEach(() => {
+			Object.defineProperty(process, 'platform', { value: platform });
+		});
+
+		it.each(['darwin', 'linux'] as const)(
+			'on %s: service "poli-page", account = the origin, Linux pinned to the Secret Service',
+			async (os) => {
+				Object.defineProperty(process, 'platform', { value: os });
+				await saveSession(LOGIN, fakeHome);
+				expect(fakeKeyring.created[0]).toEqual({
+					target: undefined,
+					service: 'poli-page',
+					username: ORIGIN,
+					options: { linux: { store: 'secret-service' } },
+				});
+			}
+		);
+
+		it('on win32: target "poli-page:<origin>", user name = the origin', async () => {
+			Object.defineProperty(process, 'platform', { value: 'win32' });
+			await saveSession(LOGIN, fakeHome);
+			expect(fakeKeyring.created[0]).toMatchObject({
+				target: `poli-page:${ORIGIN}`,
+				service: 'poli-page',
+				username: ORIGIN,
+			});
+		});
+	});
+
+	describe('readCredentials', () => {
+		it('returns null without a file', async () => {
+			expect(await readCredentials(fakeHome)).toBeNull();
+		});
+
+		it('returns null for a file it cannot read', async () => {
+			await writeFileJson({ version: 3, origin: ORIGIN });
+			expect(await readCredentials(fakeHome)).toBeNull();
+		});
+
+		it('reads a version 1 file as the default origin when it has none', async () => {
+			await writeFileJson({ session: 't', user: { email: 'a@b.c' }, orgs: {} });
+			expect(await readCredentials(fakeHome)).toEqual({
+				origin: ORIGIN,
+				email: 'a@b.c',
+				tokenStore: undefined,
+				session: 't',
 			});
 		});
 
-		it('should return null if no credentials file', async () => {
-			const result = await readCredentials(fakeHome);
-			expect(result).toBeNull();
-		});
-	});
-
-	describe('clearCredentials', () => {
-		it('should remove the credentials file', async () => {
-			await writeCredentials(mockCredentials, fakeHome);
-			await clearCredentials(fakeHome);
-			const result = await readCredentials(fakeHome);
-			expect(result).toBeNull();
-		});
-
-		it('should not throw if no credentials file', async () => {
-			await expect(clearCredentials(fakeHome)).resolves.not.toThrow();
-		});
-
-		it.skipIf(!readOnlyDirBlocksUnlink)('throws when the file is there but cannot be removed', async () => {
-			await writeCredentials(mockCredentials, fakeHome);
-			const dir = join(fakeHome, CREDENTIALS_DIR);
-			await chmod(dir, 0o500);
-			try {
-				await expect(clearCredentials(fakeHome)).rejects.toMatchObject({ code: 'EACCES' });
-			} finally {
-				await chmod(dir, 0o700);
-			}
-			expect(await readCredentials(fakeHome)).not.toBeNull();
-		});
-	});
-
-	describe('updateOrgKeys', () => {
-		it('should add keys for a new org', async () => {
-			await writeCredentials(mockCredentials, fakeHome);
-			await updateOrgKeys('new-org', { testKey: 'pp_test_new' }, fakeHome);
-			const creds = await readCredentials(fakeHome);
-			expect(creds?.orgs['new-org']?.testKey).toBe('pp_test_new');
-		});
-
-		it('should merge keys into existing org', async () => {
-			await writeCredentials(mockCredentials, fakeHome);
-			await updateOrgKeys('acme-corp', { testKey: 'pp_test_updated' }, fakeHome);
-			const creds = await readCredentials(fakeHome);
-			expect(creds?.orgs['acme-corp']?.testKey).toBe('pp_test_updated');
-			expect(creds?.orgs['acme-corp']?.liveKey).toBe('pp_live_xyz789');
-		});
-
-		it('should throw if not logged in', async () => {
-			await expect(updateOrgKeys('org', { testKey: 'key' }, fakeHome)).rejects.toThrow(
-				/Not logged in/
-			);
+		it('never reads the keychain', async () => {
+			await saveSession(LOGIN, fakeHome);
+			fakeKeyring.available = false;
+			const credentials = await readCredentials(fakeHome);
+			expect(credentials).toEqual({
+				origin: ORIGIN,
+				email: 'xavier@test.com',
+				tokenStore: 'keychain',
+			});
+			expect(hasStoredSession(credentials)).toBe(true);
 		});
 	});
 
 	describe('getSessionToken', () => {
-		it('should return the session token', async () => {
-			await writeCredentials(mockCredentials, fakeHome);
-			const token = await getSessionToken(fakeHome);
-			expect(token).toBe('test-session-token');
+		it('reads the token from the keychain entry of the origin', async () => {
+			await saveSession(LOGIN, fakeHome);
+			expect(await getSessionToken(fakeHome, ORIGIN)).toBe('test-session-token');
 		});
 
-		it('should throw if not logged in', async () => {
-			await expect(getSessionToken(fakeHome)).rejects.toThrow(/Not logged in/);
+		it('throws when not logged in', async () => {
+			await expect(getSessionToken(fakeHome, ORIGIN)).rejects.toThrow(/Not logged in/);
+		});
+
+		it('throws "Not logged in" when the entry is gone (a logout from the editor)', async () => {
+			await saveSession(LOGIN, fakeHome);
+			fakeKeyring.entries.clear();
+			await expect(getSessionToken(fakeHome, ORIGIN)).rejects.toThrow(/Not logged in/);
+		});
+
+		it('exits 4 with the reason when the keychain refuses to give the token', async () => {
+			await saveSession(LOGIN, fakeHome);
+			fakeKeyring.available = false;
+			const error = await getSessionToken(fakeHome, ORIGIN).catch((e: unknown) => e);
+			expect(error).toBeInstanceOf(KeychainReadError);
+			expect(error).toMatchObject({ exitCode: ExitCode.NOT_AUTHENTICATED });
+			expect((error as Error).message).toMatch(/OS keychain/);
+		});
+
+		it('reads a token kept in the file when no keychain is available, warning once a day', async () => {
+			fakeKeyring.available = false;
+			vi.useFakeTimers({ toFake: ['Date'] });
+			vi.setSystemTime(new Date(2026, 11, 9, 10));
+			await saveSession(LOGIN, fakeHome);
+			errors.length = 0;
+
+			expect(await getSessionToken(fakeHome, ORIGIN)).toBe('test-session-token');
+			expect(await getSessionToken(fakeHome, ORIGIN)).toBe('test-session-token');
+			expect(warnings()).toHaveLength(0);
+
+			vi.setSystemTime(new Date(2026, 11, 10, 9));
+			await getSessionToken(fakeHome, ORIGIN);
+			await getSessionToken(fakeHome, ORIGIN);
+			expect(warnings()).toHaveLength(1);
+			expect(
+				(
+					await readFile(
+						join(fakeHome, CREDENTIALS_DIR, NO_KEYCHAIN_WARNING_FILENAME),
+						'utf-8'
+					)
+				).trim()
+			).toBe('2026-12-10');
 		});
 	});
 
-	describe('getApiKey', () => {
-		it('should return the test key', async () => {
-			await writeCredentials(mockCredentials, fakeHome);
-			const key = await getApiKey('acme-corp', 'test', fakeHome);
-			expect(key).toBe('pp_test_abc123');
+	describe('moving an older file to the keychain', () => {
+		it('moves a version 1 token to the keychain and rewrites the file without the secrets', async () => {
+			await writeFileJson(V1_FILE);
+
+			expect(await getSessionToken(fakeHome, DEVELOP)).toBe('v1-token');
+
+			expect(fakeKeyring.get(KEYCHAIN_SERVICE, DEVELOP)).toBe('v1-token');
+			const file = await readFileJson();
+			expect(file).toEqual({
+				version: 2,
+				origin: DEVELOP,
+				apiUrl: DEVELOP,
+				email: 'xavier@test.com',
+				tokenStore: 'keychain',
+			});
+			// `session`, `user` and `orgs` (and its keys) are gone.
+			expect(JSON.stringify(file)).not.toMatch(/v1-token|pp_test|pp_live|user_1/);
+			expect((await stat(credentialsPath())).mode & 0o777).toBe(0o600);
+			expect(errors).toEqual([]);
 		});
 
-		it('should return the live key', async () => {
-			await writeCredentials(mockCredentials, fakeHome);
-			const key = await getApiKey('acme-corp', 'live', fakeHome);
-			expect(key).toBe('pp_live_xyz789');
+		it('leaves the file as it was, with the warning, when the read-back fails', async () => {
+			await writeFileJson(V1_FILE);
+			const before = await readFile(credentialsPath(), 'utf-8');
+			fakeKeyring.readBackOverride = null;
+
+			expect(await getSessionToken(fakeHome, DEVELOP)).toBe('v1-token');
+
+			expect(await readFile(credentialsPath(), 'utf-8')).toBe(before);
+			expect(warnings()).toHaveLength(1);
 		});
 
-		it('should throw if org not found', async () => {
-			await writeCredentials(mockCredentials, fakeHome);
-			await expect(getApiKey('unknown-org', 'test', fakeHome)).rejects.toThrow(
-				/No credentials/
-			);
+		it('leaves the file as it was, with the warning, when the keychain refuses the write', async () => {
+			await writeFileJson(V1_FILE);
+			const before = await readFile(credentialsPath(), 'utf-8');
+			fakeKeyring.refuseWrites = true;
+
+			expect(await getSessionToken(fakeHome, DEVELOP)).toBe('v1-token');
+
+			expect(await readFile(credentialsPath(), 'utf-8')).toBe(before);
+			expect(warnings()).toHaveLength(1);
 		});
 
-		it('should throw if not logged in', async () => {
-			await expect(getApiKey('acme-corp', 'test', fakeHome)).rejects.toThrow(/Not logged in/);
+		it('moves a token kept in the file once a keychain is available', async () => {
+			fakeKeyring.available = false;
+			await saveSession(LOGIN, fakeHome);
+			fakeKeyring.available = true;
+
+			expect(await getSessionToken(fakeHome, ORIGIN)).toBe('test-session-token');
+
+			expect(fakeKeyring.get(KEYCHAIN_SERVICE, ORIGIN)).toBe('test-session-token');
+			expect(await readFileJson()).toEqual({
+				version: 2,
+				origin: ORIGIN,
+				email: 'xavier@test.com',
+				tokenStore: 'keychain',
+			});
+		});
+
+		it('refuses the session of another origin before reading or moving it', async () => {
+			await writeFileJson(V1_FILE);
+			await expect(getSessionToken(fakeHome, ORIGIN)).rejects.toMatchObject({
+				exitCode: ExitCode.NOT_AUTHENTICATED,
+			});
+			expect(fakeKeyring.created).toEqual([]);
+			expect((await readFileJson()).session).toBe('v1-token');
+		});
+	});
+
+	describe('forgetSession (the API ended the session)', () => {
+		it('deletes the keychain entry and keeps origin, apiUrl and email', async () => {
+			await saveSession({ ...LOGIN, apiUrl: ORIGIN }, fakeHome);
+			await forgetSession(ORIGIN, 'test-session-token', fakeHome);
+
+			expect(fakeKeyring.get(KEYCHAIN_SERVICE, ORIGIN)).toBeUndefined();
+			expect(await readFileJson()).toEqual({
+				version: 2,
+				origin: ORIGIN,
+				apiUrl: ORIGIN,
+				email: 'xavier@test.com',
+				tokenStore: 'keychain',
+			});
+			await expect(getSessionToken(fakeHome, ORIGIN)).rejects.toThrow(/Not logged in/);
+		});
+
+		it('deletes the session field of a file store and keeps the rest', async () => {
+			fakeKeyring.available = false;
+			await saveSession({ ...LOGIN, apiUrl: ORIGIN }, fakeHome);
+			await forgetSession(ORIGIN, 'test-session-token', fakeHome);
+
+			expect(await readFileJson()).toEqual({
+				version: 2,
+				origin: ORIGIN,
+				apiUrl: ORIGIN,
+				email: 'xavier@test.com',
+				tokenStore: 'file',
+			});
+			expect(hasStoredSession(await readCredentials(fakeHome))).toBe(false);
+		});
+
+		it('keeps a newer session than the one the API refused', async () => {
+			await saveSession({ ...LOGIN, session: 'newer' }, fakeHome);
+			await forgetSession(ORIGIN, 'test-session-token', fakeHome);
+			expect(fakeKeyring.get(KEYCHAIN_SERVICE, ORIGIN)).toBe('newer');
+		});
+
+		it("keeps another origin's session", async () => {
+			await saveSession(LOGIN, fakeHome);
+			await forgetSession(DEVELOP, 'test-session-token', fakeHome);
+			expect(fakeKeyring.get(KEYCHAIN_SERVICE, ORIGIN)).toBe('test-session-token');
+		});
+	});
+
+	describe('clearCredentials (poli logout)', () => {
+		it('deletes the keychain entry and the file, and gives back the token', async () => {
+			await saveSession(LOGIN, fakeHome);
+			const cleared = await clearCredentials(await readCredentials(fakeHome), fakeHome);
+
+			expect(cleared).toEqual({ session: 'test-session-token' });
+			expect(fakeKeyring.get(KEYCHAIN_SERVICE, ORIGIN)).toBeUndefined();
+			expect(await readCredentials(fakeHome)).toBeNull();
+		});
+
+		it('gives back a token kept in the file without a keychain', async () => {
+			fakeKeyring.available = false;
+			await saveSession(LOGIN, fakeHome);
+			const cleared = await clearCredentials(await readCredentials(fakeHome), fakeHome);
+			expect(cleared).toEqual({ session: 'test-session-token' });
+			expect(await readCredentials(fakeHome)).toBeNull();
+		});
+
+		it('reports an entry it cannot delete, and still deletes the file', async () => {
+			await saveSession(LOGIN, fakeHome);
+			fakeKeyring.refuseDeletes = true;
+			const cleared = await clearCredentials(await readCredentials(fakeHome), fakeHome);
+			expect(cleared.session).toBe('test-session-token');
+			expect(cleared.keychainError).toMatch(/Platform failure/);
+			expect(await readCredentials(fakeHome)).toBeNull();
+		});
+
+		it('does not throw without a file', async () => {
+			await expect(clearCredentials(null, fakeHome)).resolves.toEqual({});
+		});
+
+		it.skipIf(!readOnlyDirBlocksUnlink)('reports a file it cannot delete', async () => {
+			await saveSession(LOGIN, fakeHome);
+			const dir = join(fakeHome, CREDENTIALS_DIR);
+			await chmod(dir, 0o500);
+			try {
+				const cleared = await clearCredentials(await readCredentials(fakeHome), fakeHome);
+				expect(cleared.fileError).toMatch(/EACCES/);
+			} finally {
+				await chmod(dir, 0o700);
+			}
+			expect(await readCredentials(fakeHome)).not.toBeNull();
 		});
 	});
 });

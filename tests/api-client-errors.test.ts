@@ -29,6 +29,7 @@ import {
 } from '../src/api-client.js';
 import { ExitCode, errorToExitCode } from '../src/exit-codes.js';
 import realResponses from './fixtures/api-error-responses.json';
+import { testApiKey } from './helpers/api-key.js';
 
 function mockFetchOnce(
 	status: number,
@@ -377,7 +378,11 @@ describe('api-client error mapping', () => {
 			'%s',
 			async (_name, fixture) => {
 				mockFetchOnce(fixture.status, fixture.body);
-				const err = await callAnyEndpoint().catch((e) => e);
+				// Sent with an API key: a 401 to a session is a session error
+				// (tests/api-client-session-errors.test.ts), not the raw code.
+				const err = await createApiClient('https://api.poli.page')
+					.getMe(`Bearer ${testApiKey('live')}`)
+					.catch((e) => e);
 				expect(err).toBeInstanceOf(ApiError);
 				expect(err.code).toBe(fixture.expectedCode);
 				expect(err.httpStatus).toBe(fixture.status);

@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { executeDocumentsProof, printProof } from '../../../src/commands/documents/proof.js';
-import { writeCredentials } from '../../../src/credentials.js';
+import { seedSession } from '../../helpers/session.js';
 import {
 	ApiError,
 	DocumentNotFoundError,
@@ -117,8 +117,8 @@ describe('executeDocumentsProof', () => {
 				templates: [],
 			})
 		);
-		await writeCredentials(
-			{ session: 'sess-tok', user: { id: 'u', name: 'X', email: 'x@x.com' }, orgs: { acme: {} } },
+		await seedSession(
+			{ session: 'sess-tok', user: { id: 'u', name: 'X', email: 'x@x.com' } },
 			fakeHome
 		);
 		let captured: unknown;
@@ -138,8 +138,8 @@ describe('executeDocumentsProof', () => {
 	});
 
 	it('asks for a linked project or an API key when a session has no link', async () => {
-		await writeCredentials(
-			{ session: 'sess-tok', user: { id: 'u', name: 'X', email: 'x@x.com' }, orgs: {} },
+		await seedSession(
+			{ session: 'sess-tok', user: { id: 'u', name: 'X', email: 'x@x.com' } },
 			fakeHome
 		);
 		await expect(

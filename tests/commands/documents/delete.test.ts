@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { executeDocumentsDelete } from '../../../src/commands/documents/delete.js';
-import { writeCredentials } from '../../../src/credentials.js';
+import { seedSession } from '../../helpers/session.js';
 import { DocumentNotFoundError } from '../../../src/api-client.js';
 import { MANIFEST_FILENAME } from '../../../src/constants.js';
 import { createFakeApiClient } from '../../helpers/fake-api-client.js';
@@ -114,11 +114,10 @@ describe('executeDocumentsDelete', () => {
 				templates: [],
 			})
 		);
-		await writeCredentials(
+		await seedSession(
 			{
 				session: 'sess-tok',
 				user: { id: 'u', name: 'X', email: 'x@x.com' },
-				orgs: { acme: {} },
 			},
 			fakeHome
 		);

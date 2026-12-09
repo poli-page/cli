@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createProgram } from '../../src/program.js';
-import { writeCredentials } from '../../src/credentials.js';
+import { seedSession } from '../helpers/session.js';
 import { MANIFEST_FILENAME } from '../../src/constants.js';
 import { stubHome } from '../helpers/fake-home.js';
 
@@ -45,8 +45,8 @@ describe('poli dev on a folder whose link is not confirmed', () => {
 				templates: [],
 			})
 		);
-		await writeCredentials(
-			{ session: 'sess', user: { id: 'u', name: 'X', email: 'x@x.com' }, orgs: {} },
+		await seedSession(
+			{ session: 'sess', user: { id: 'u', name: 'X', email: 'x@x.com' } },
 			fakeHome
 		);
 		stubHome(fakeHome);
@@ -177,8 +177,8 @@ describe('poli link when the organization already has the project', () => {
 			join(projectDir, MANIFEST_FILENAME),
 			JSON.stringify({ project: { name: 'demo' }, templates: [] })
 		);
-		await writeCredentials(
-			{ session: 'sess', user: { id: 'u', name: 'X', email: 'x@x.com' }, orgs: {} },
+		await seedSession(
+			{ session: 'sess', user: { id: 'u', name: 'X', email: 'x@x.com' } },
 			fakeHome
 		);
 		stubHome(fakeHome);
@@ -403,8 +403,8 @@ describe('poli link choosing the organization', () => {
 			join(projectDir, MANIFEST_FILENAME),
 			JSON.stringify({ project: { name: 'demo' }, templates: [] })
 		);
-		await writeCredentials(
-			{ session: 'sess', user: { id: 'u', name: 'X', email: 'x@x.com' }, orgs: {} },
+		await seedSession(
+			{ session: 'sess', user: { id: 'u', name: 'X', email: 'x@x.com' } },
 			fakeHome
 		);
 		stubHome(fakeHome);

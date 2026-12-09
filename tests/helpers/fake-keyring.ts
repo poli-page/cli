@@ -1,0 +1,93 @@
+/**
+ * An in-memory stand-in for `@napi-rs/keyring`, installed for every test by
+ * `tests/setup.ts`: no test reads or writes the real OS credential store.
+ * `fakeKeyring.available = false` makes the store refuse every call, as on a
+ * Linux host without a Secret Service.
+ */
+export interface FakeEntryOptions {
+	linux?: { store?: string };
+}
+
+export interface CreatedEntry {
+	target: string | undefined;
+	service: string;
+	username: string;
+	options: FakeEntryOptions | undefined;
+}
+
+export const fakeKeyring = {
+	/** `service\u0000username` → password. */
+	entries: new Map<string, string>(),
+	available: true,
+	/** Refuse `setPassword` only (the store takes no write, reads still work). */
+	refuseWrites: false,
+	/** Refuse `deleteCredential` only. */
+	refuseDeletes: false,
+	/** `getPassword` gives back this value instead of the stored one (a failed read-back). */
+	readBackOverride: undefined as string | null | undefined,
+	/** Every entry the code under test opened, in order. */
+	created: [] as CreatedEntry[],
+
+	reset(): void {
+		this.entries.clear();
+		this.available = true;
+		this.refuseWrites = false;
+		this.refuseDeletes = false;
+		this.readBackOverride = undefined;
+		this.created = [];
+	},
+
+	get(service: string, username: string): string | undefined {
+		return this.entries.get(`${service}\u0000${username}`);
+	},
+
+	set(service: string, username: string, password: string): void {
+		this.entries.set(`${service}\u0000${username}`, password);
+	},
+};
+
+function unavailable(): Error {
+	return Object.assign(new Error('Platform failure: no secret service'), {
+		code: 'GenericFailure',
+	});
+}
+
+export class FakeAsyncEntry {
+	private readonly key: string;
+
+	constructor(
+		readonly service: string,
+		readonly username: string,
+		options?: FakeEntryOptions,
+		target?: string
+	) {
+		if (!fakeKeyring.available) throw unavailable();
+		this.key = `${service}\u0000${username}`;
+		fakeKeyring.created.push({ target, service, username, options });
+	}
+
+	static withTarget(
+		target: string,
+		service: string,
+		username: string,
+		options?: FakeEntryOptions
+	): FakeAsyncEntry {
+		return new FakeAsyncEntry(service, username, options, target);
+	}
+
+	async setPassword(password: string): Promise<void> {
+		if (!fakeKeyring.available || fakeKeyring.refuseWrites) throw unavailable();
+		fakeKeyring.entries.set(this.key, password);
+	}
+
+	async getPassword(): Promise<string | null> {
+		if (!fakeKeyring.available) throw unavailable();
+		if (fakeKeyring.readBackOverride !== undefined) return fakeKeyring.readBackOverride;
+		return fakeKeyring.entries.get(this.key) ?? null;
+	}
+
+	async deleteCredential(): Promise<boolean> {
+		if (!fakeKeyring.available || fakeKeyring.refuseDeletes) throw unavailable();
+		return fakeKeyring.entries.delete(this.key);
+	}
+}

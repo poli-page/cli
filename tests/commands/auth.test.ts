@@ -4,7 +4,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { executeLogout, executeWhoami, executeDeviceLogin } from '../../src/commands/auth.js';
-import { readCredentials, writeCredentials } from '../../src/credentials.js';
+import { getSessionToken, readCredentials } from '../../src/credentials.js';
+import { seedSession } from '../helpers/session.js';
+import { fakeKeyring } from '../helpers/fake-keyring.js';
 import { writeManifest } from '../../src/manifest.js';
 import { createProgram } from '../../src/program.js';
 import { CREDENTIALS_DIR } from '../../src/constants.js';
@@ -110,12 +112,17 @@ describe('auth commands', () => {
 			});
 
 			expect(credentials.user.name).toBe('Xavier');
-			expect(credentials.session).toBe('device-session-token');
+			expect(credentials.tokenStore).toBe('keychain');
 			expect(openedUrls).toEqual(['https://app.poli.page/auth/device?code=ABCD-1234']);
 			expect(userCodes).toEqual(['ABCD-1234']);
 
-			const stored = await readCredentials(fakeHome);
-			expect(stored?.session).toBe('device-session-token');
+			// The token is in the keychain entry of the origin, not in the file.
+			expect(fakeKeyring.get('poli-page', 'https://api.poli.page')).toBe('device-session-token');
+			expect(await readCredentials(fakeHome)).toEqual({
+				origin: 'https://api.poli.page',
+				email: 'xavier@test.com',
+				tokenStore: 'keychain',
+			});
 		});
 
 		it('fetches and stores organizations', async () => {
@@ -125,7 +132,7 @@ describe('auth commands', () => {
 				openUrl: async () => {},
 			});
 
-			expect(credentials.orgs).toHaveProperty('acme-corp');
+			expect(credentials.orgs).toEqual(['acme-corp']);
 		});
 
 		it('handles expired device code', async () => {
@@ -203,7 +210,7 @@ describe('auth commands', () => {
 				openUrl: async () => {},
 			});
 
-			expect(Object.keys(credentials.orgs)).toHaveLength(0);
+			expect(credentials.orgs).toEqual([]);
 		});
 
 		it('emits a non-blocking info message when POLI_PAGE_API_KEY is set in the environment', async () => {
@@ -221,7 +228,8 @@ describe('auth commands', () => {
 			expect(infoMessages[0]).toMatch(/POLI_PAGE_API_KEY/);
 			expect(infoMessages[0]).toMatch(/whoami, publish, render and documents keep using it instead of your session/i);
 			// Device flow still runs and stores credentials.
-			expect(credentials.session).toBe('device-session-token');
+			expect(credentials.tokenStore).toBe('keychain');
+			expect(fakeKeyring.get('poli-page', 'https://api.poli.page')).toBe('device-session-token');
 		});
 
 		it('does not emit info message when env var is not set', async () => {
@@ -352,6 +360,7 @@ describe('auth commands', () => {
 		let output: string;
 		let verificationUrl: string;
 		let fetchedUrls: string[];
+		let fetchedHeaders: Headers[];
 		let savedExitCode: typeof process.exitCode;
 
 		beforeEach(async () => {
@@ -364,10 +373,12 @@ describe('auth commands', () => {
 			openBrowser.mockReset();
 			verificationUrl = DEVICE_SITE;
 			fetchedUrls = [];
+			fetchedHeaders = [];
 			vi.stubGlobal(
 				'fetch',
-				vi.fn(async (url: string) => {
+				vi.fn(async (url: string, init?: RequestInit) => {
 					fetchedUrls.push(url);
+					fetchedHeaders.push(new Headers(init?.headers));
 					const path = new URL(url).pathname;
 					const body =
 						path === '/api/device/request'
@@ -427,7 +438,7 @@ describe('auth commands', () => {
 				await poli('login');
 				expect(process.exitCode).toBeUndefined();
 				const stored = await readCredentials(fakeHome);
-				expect(stored?.session).toBe('tok');
+				expect(await getSessionToken(fakeHome, 'https://api.poli.page')).toBe('tok');
 				expect(stored?.apiUrl).toBeUndefined();
 				expect(fetchedUrls.every((u) => u.startsWith('https://api.poli.page/'))).toBe(true);
 			}
@@ -447,19 +458,18 @@ describe('auth commands', () => {
 		});
 
 		it('keeps the apiUrl an earlier login stored', async () => {
-			await writeCredentials(
+			await seedSession(
 				{
 					apiUrl: 'https://api-develop.poli.page',
 					origin: 'https://api-develop.poli.page',
 					session: 'old',
 					user: { id: 'u', name: 'X', email: 'x@test.com' },
-					orgs: {},
 				},
 				fakeHome
 			);
 			await poli('login');
 			const stored = await readCredentials(fakeHome);
-			expect(stored?.session).toBe('tok');
+			expect(await getSessionToken(fakeHome, 'https://api-develop.poli.page')).toBe('tok');
 			expect(stored?.apiUrl).toBe('https://api-develop.poli.page');
 			expect(logs[0]).toBe('Logging in to api-develop.poli.page');
 		});
@@ -467,6 +477,13 @@ describe('auth commands', () => {
 		it('names the default API host', async () => {
 			await poli('login');
 			expect(logs[0]).toBe('Logging in to api.poli.page');
+		});
+
+		it('names itself to the approval page: the device request carries X-Poli-Client: cli', async () => {
+			await poli('login');
+			const request = fetchedUrls.findIndex((u) => new URL(u).pathname === '/api/device/request');
+			expect(request).toBeGreaterThanOrEqual(0);
+			expect(fetchedHeaders[request].get('X-Poli-Client')).toBe('cli');
 		});
 
 		it('refuses to open a verification URL on another site: prints it and exits non-zero', async () => {
@@ -481,12 +498,11 @@ describe('auth commands', () => {
 
 	describe('executeLogout', () => {
 		async function storeSession(origin?: string) {
-			await writeCredentials(
+			await seedSession(
 				{
 					...(origin ? { origin } : {}),
 					session: 'token',
 					user: { id: '1', name: 'X', email: 'x@x.com' },
-					orgs: {},
 				},
 				fakeHome
 			);
@@ -601,8 +617,8 @@ describe('auth commands', () => {
 		});
 
 		async function storeSession(origin: string) {
-			await writeCredentials(
-				{ origin, session: 'tok', user: { id: 'u', name: 'X', email: 'x@test.com' }, orgs: {} },
+			await seedSession(
+				{ origin, session: 'tok', user: { id: 'u', name: 'X', email: 'x@test.com' } },
 				fakeHome
 			);
 		}
@@ -711,6 +727,84 @@ describe('auth commands', () => {
 			expect(await readCredentials(fakeHome)).not.toBeNull();
 		});
 
+		it('deletes the keychain entry and the file before the revoke', async () => {
+			await storeSession('https://api.poli.page');
+			const atRevoke: Array<{ entry: string | undefined; file: unknown }> = [];
+			vi.stubGlobal(
+				'fetch',
+				vi.fn(async (url: string, init: RequestInit = {}) => {
+					const headers = init.headers as Record<string, string>;
+					fetched.push({ url, authorization: headers.Authorization });
+					atRevoke.push({
+						entry: fakeKeyring.get('poli-page', 'https://api.poli.page'),
+						file: await readCredentials(fakeHome),
+					});
+					return new Response('{}', { status: 200 });
+				})
+			);
+
+			await createProgram().parseAsync(['logout'], { from: 'user' });
+
+			expect(fetched).toEqual([
+				{ url: 'https://api.poli.page/api/auth/sign-out', authorization: 'Bearer tok' },
+			]);
+			expect(atRevoke).toEqual([{ entry: undefined, file: null }]);
+			expect(process.exitCode).toBeUndefined();
+		});
+
+		it('revokes a token kept in the file when no keychain is available', async () => {
+			fakeKeyring.available = false;
+			await storeSession('https://api.poli.page');
+
+			await createProgram().parseAsync(['logout'], { from: 'user' });
+
+			expect(fetched).toEqual([
+				{ url: 'https://api.poli.page/api/auth/sign-out', authorization: 'Bearer tok' },
+			]);
+			expect(logs).toEqual(['Logged out. Session revoked on https://api.poli.page.']);
+			expect(process.exitCode).toBeUndefined();
+			expect(await readCredentials(fakeHome)).toBeNull();
+		});
+
+		it('exits 6 when the keychain entry cannot be deleted, after the file is deleted and the revoke tried', async () => {
+			await storeSession('https://api.poli.page');
+			fakeKeyring.refuseDeletes = true;
+
+			await createProgram().parseAsync(['logout'], { from: 'user' });
+
+			expect(fetched).toEqual([
+				{ url: 'https://api.poli.page/api/auth/sign-out', authorization: 'Bearer tok' },
+			]);
+			expect(logs).toEqual(['Session revoked on https://api.poli.page.']);
+			expect(errors).toEqual([
+				expect.stringMatching(
+					/^Could not remove the session from the OS keychain \(.+\)\. Delete the "poli-page" entry of https:\/\/api\.poli\.page by hand\.$/
+				),
+			]);
+			expect(process.exitCode).toBe(ExitCode.INVALID_LOCAL_STATE);
+			expect(await readCredentials(fakeHome)).toBeNull();
+		});
+
+		it('counts a revoke the API answers 401 (the session had already ended) as done', async () => {
+			await storeSession('https://api.poli.page');
+			vi.stubGlobal(
+				'fetch',
+				vi.fn(
+					async () =>
+						new Response(JSON.stringify({ error: 'UNAUTHORIZED' }), {
+							status: 401,
+							headers: { 'Content-Type': 'application/json' },
+						})
+				)
+			);
+
+			await createProgram().parseAsync(['logout'], { from: 'user' });
+
+			expect(logs).toEqual(['Logged out. Session revoked on https://api.poli.page.']);
+			expect(errors).toEqual([]);
+			expect(process.exitCode).toBeUndefined();
+		});
+
 		it('says logged out with nothing to revoke when no session is stored', async () => {
 			await createProgram().parseAsync(['logout'], { from: 'user' });
 
@@ -752,11 +846,10 @@ describe('auth commands', () => {
 		}
 
 		async function setupSessionCreds() {
-			await writeCredentials(
+			await seedSession(
 				{
 					session: 'session-token',
 					user: { id: 'user_1', name: 'Xavier', email: 'xavier@test.com' },
-					orgs: { acme: {} },
 				},
 				fakeHome
 			);
@@ -1006,11 +1099,10 @@ describe('auth commands', () => {
 		}
 
 		it("prints the session's role in the linked organization", async () => {
-			await writeCredentials(
+			await seedSession(
 				{
 					session: 'session-token',
 					user: { id: 'user_1', name: 'Xavier', email: 'xavier@test.com' },
-					orgs: { acme: {} },
 				},
 				fakeHome
 			);
@@ -1055,11 +1147,10 @@ describe('auth commands', () => {
 		});
 
 		it('with a session and a key: prints the key and that the session is not used', async () => {
-			await writeCredentials(
+			await seedSession(
 				{
 					session: 'session-token',
 					user: { id: 'user_1', name: 'Xavier', email: 'xavier@test.com' },
-					orgs: { acme: {} },
 				},
 				fakeHome
 			);

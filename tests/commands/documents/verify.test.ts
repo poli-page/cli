@@ -11,7 +11,7 @@ import {
 	type DocumentsVerifyResult,
 } from '../../../src/commands/documents/verify.js';
 import { createProgram } from '../../../src/program.js';
-import { writeCredentials } from '../../../src/credentials.js';
+import { seedSession } from '../../helpers/session.js';
 import {
 	ApiError,
 	type DocumentProofResult,
@@ -154,8 +154,8 @@ describe('executeDocumentsVerify', () => {
 				templates: [],
 			})
 		);
-		await writeCredentials(
-			{ session: 'sess-tok', user: { id: 'u', name: 'X', email: 'x@x.com' }, orgs: { acme: {} } },
+		await seedSession(
+			{ session: 'sess-tok', user: { id: 'u', name: 'X', email: 'x@x.com' } },
 			fakeHome
 		);
 		await writeFile(join(tempDir, 'data.json'), '{"a":1}');

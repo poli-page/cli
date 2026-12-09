@@ -1,19 +1,24 @@
 import { Command } from 'commander';
 import {
-	writeCredentials,
 	clearCredentials,
+	hasStoredSession,
 	readCredentials,
+	saveSession,
 	sessionFor,
-	type StoredCredentials,
+	type TokenStore,
 	type UserInfo,
 } from '../credentials.js';
 import { readCloudLink } from '../manifest.js';
 import { resolveAuth } from '../auth.js';
-import { createApiClient, type ApiClient, type MeResponse } from '../api-client.js';
+import {
+	createApiClient,
+	SessionEndedError,
+	type ApiClient,
+	type MeResponse,
+} from '../api-client.js';
 import {
 	apiOrigin,
 	assertTrustedApiOrigin,
-	DEFAULT_API_URL,
 	assertVerificationUrl,
 	getLoginApiUrl,
 } from '../api-origin.js';
@@ -48,6 +53,15 @@ export interface DeviceLoginOptions {
 	apiUrl?: string;
 }
 
+export interface DeviceLoginResult {
+	origin: string;
+	apiUrl?: string;
+	user: UserInfo;
+	/** The slugs of the user's organizations; empty when they could not be fetched. */
+	orgs: string[];
+	tokenStore: TokenStore;
+}
+
 /** The device code expired before the login was confirmed in the browser. Exits 4. */
 export class DeviceLoginExpiredError extends Error {
 	readonly exitCode = ExitCode.NOT_AUTHENTICATED;
@@ -55,7 +69,7 @@ export class DeviceLoginExpiredError extends Error {
 
 export async function executeDeviceLogin(
 	options: DeviceLoginOptions = {}
-): Promise<StoredCredentials> {
+): Promise<DeviceLoginResult> {
 	const apiUrl =
 		options.apiUrl === undefined ? undefined : assertTrustedApiOrigin(options.apiUrl);
 	if (apiUrl !== undefined && apiUrl !== apiOrigin()) {
@@ -127,25 +141,24 @@ export async function executeDeviceLogin(
 			const result = await client.devicePoll(deviceReq.deviceCode);
 
 			if (result.status === 'confirmed' && result.sessionToken && result.user) {
-				const credentials: StoredCredentials = {
-					...(apiUrl ? { apiUrl } : {}),
-					origin: apiOrigin(),
-					session: result.sessionToken,
-					user: result.user,
-					orgs: {},
-				};
-
+				const origin = apiOrigin();
+				let orgs: string[] = [];
 				try {
-					const orgs = await client.getOrganizations(result.sessionToken);
-					for (const org of orgs) {
-						credentials.orgs[org.slug] = {};
-					}
+					orgs = (await client.getOrganizations(result.sessionToken)).map((org) => org.slug);
 				} catch {
 					// Orgs fetch may fail — that's ok
 				}
 
-				await writeCredentials(credentials, options.homeDir);
-				return credentials;
+				const tokenStore = await saveSession(
+					{
+						origin,
+						...(apiUrl ? { apiUrl } : {}),
+						email: result.user.email,
+						session: result.sessionToken,
+					},
+					options.homeDir
+				);
+				return { origin, ...(apiUrl ? { apiUrl } : {}), user: result.user, orgs, tokenStore };
 			}
 
 			if (result.status === 'expired') {
@@ -170,38 +183,45 @@ export interface LogoutOptions {
 	apiClient?: ApiClient;
 }
 
-/** `fileError` is set when the credentials file could not be deleted and is still on disk. */
+/**
+ * `fileError` is set when the credentials file could not be deleted and is
+ * still on disk, `keychainError` when the keychain entry could not be.
+ */
 export type LogoutResult = (
 	| { status: 'not-logged-in' }
 	| { status: 'revoked'; origin: string }
 	| { status: 'revoke-failed'; origin: string; reason: string }
-) & { fileError?: string };
+) & { fileError?: string; keychainError?: { origin: string; reason: string } };
 
 function errorMessage(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
 }
 
 /**
- * Deletes the credentials file, then revokes the session it held: the file
- * must not outlive a logout that is killed while the revoke is in flight.
- * A file that cannot be deleted does not stop the revoke.
+ * Deletes the keychain entry and the credentials file, then revokes the
+ * session they held: neither must outlive a logout that is killed while the
+ * revoke is in flight. One that cannot be deleted does not stop the revoke.
  */
 export async function executeLogout(options: LogoutOptions = {}): Promise<LogoutResult> {
 	const credentials = await readCredentials(options.homeDir);
-	const fileError = await clearCredentials(options.homeDir).then(
-		() => undefined,
-		(error: unknown) => errorMessage(error)
-	);
-	const kept = fileError === undefined ? {} : { fileError };
-	if (!credentials?.session) return { status: 'not-logged-in', ...kept };
+	const cleared = await clearCredentials(credentials, options.homeDir);
+	const kept = {
+		...(cleared.fileError !== undefined ? { fileError: cleared.fileError } : {}),
+		...(credentials && cleared.keychainError !== undefined
+			? { keychainError: { origin: credentials.origin, reason: cleared.keychainError } }
+			: {}),
+	};
+	if (!credentials || cleared.session === undefined) return { status: 'not-logged-in', ...kept };
 	// Revoked where it was issued: sending it to the API this run targets
 	// would hand the token to another origin.
-	const origin = credentials.origin ?? DEFAULT_API_URL;
+	const origin = credentials.origin;
 	try {
 		const client = options.apiClient ?? createApiClient(origin);
-		await client.signOut(credentials.session);
+		await client.signOut(cleared.session);
 		return { status: 'revoked', origin, ...kept };
 	} catch (error) {
+		// The API had already ended it: nothing is left to revoke.
+		if (error instanceof SessionEndedError) return { status: 'revoked', origin, ...kept };
 		return { status: 'revoke-failed', origin, reason: errorMessage(error), ...kept };
 	}
 }
@@ -217,7 +237,8 @@ export type WhoamiResult =
 	| { mode: 'api-key'; payload: MeResponse; sessionIgnored: boolean }
 	| {
 			mode: 'session-no-org';
-			user: UserInfo;
+			/** Only the email: the credentials file keeps no other identity (cli-spec §2). */
+			user: { email: string };
 			orgs: Array<{ id: string; slug: string; name: string }>;
 	  };
 
@@ -236,15 +257,18 @@ export async function executeWhoami(options: WhoamiOptions = {}): Promise<Whoami
 		// orgs the session can see. Identity check should work from anywhere.
 		if (err instanceof Error && /isn't linked/i.test(err.message)) {
 			const credentials = await readCredentials(options.homeDir);
-			if (credentials?.session) {
+			if (credentials && hasStoredSession(credentials)) {
+				const session = await sessionFor(credentials, options.homeDir);
 				let orgs: Array<{ id: string; slug: string; name: string }>;
 				try {
-					orgs = await client.getOrganizations(sessionFor(credentials));
-				} catch {
-					// 401 / network / API issue — the session is no longer usable.
+					orgs = await client.getOrganizations(session);
+				} catch (error) {
+					// The API ended the session: its own message and exit code.
+					if (error instanceof SessionEndedError) throw error;
+					// network / API issue — the session is not usable now.
 					throw new Error('Not logged in. Run `poli login` or set POLI_PAGE_API_KEY.');
 				}
-				return { mode: 'session-no-org', user: credentials.user, orgs };
+				return { mode: 'session-no-org', user: { email: credentials.email }, orgs };
 			}
 		}
 		throw err;
@@ -268,7 +292,7 @@ export function registerAuthCommands(program: Command) {
 			const spinner = await startSpinner('Opening browser for authentication…');
 
 			try {
-				const credentials = await executeDeviceLogin({
+				const result = await executeDeviceLogin({
 					apiUrl: getLoginApiUrl(),
 					onEnvVarInfo: (msg) => {
 						spinner.info(chalk.dim(msg));
@@ -285,10 +309,10 @@ export function registerAuthCommands(program: Command) {
 					},
 				});
 
-				const orgCount = Object.keys(credentials.orgs).length;
+				const orgCount = result.orgs.length;
 				spinner.succeed(
 					chalk.green(
-						`Logged in as ${credentials.user.name} (${credentials.user.email})` +
+						`Logged in as ${result.user.name} (${result.user.email})` +
 							(orgCount > 0 ? ` — ${orgCount} organization(s)` : '')
 					)
 				);
@@ -312,15 +336,24 @@ export function registerAuthCommands(program: Command) {
 					)
 				);
 			}
-			if (result.fileError !== undefined) {
+			if (result.fileError !== undefined || result.keychainError !== undefined) {
 				if (result.status === 'revoked') {
 					console.log(chalk.green(`Session revoked on ${result.origin}.`));
 				}
-				console.error(
-					chalk.red(
-						`Could not remove the local credentials file (${result.fileError}). Delete it by hand.`
-					)
-				);
+				if (result.keychainError !== undefined) {
+					console.error(
+						chalk.red(
+							`Could not remove the session from the OS keychain (${result.keychainError.reason}). Delete the "poli-page" entry of ${result.keychainError.origin} by hand.`
+						)
+					);
+				}
+				if (result.fileError !== undefined) {
+					console.error(
+						chalk.red(
+							`Could not remove the local credentials file (${result.fileError}). Delete it by hand.`
+						)
+					);
+				}
 				process.exitCode = ExitCode.INVALID_LOCAL_STATE;
 			} else if (result.status === 'revoke-failed') {
 				console.log(chalk.green('Logged out: local credentials removed.'));

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describeUnlinked, executeInitStarter } from '../../src/commands/init.js';
 import { createProgram } from '../../src/program.js';
-import { writeCredentials } from '../../src/credentials.js';
+import { seedSession } from '../helpers/session.js';
 import { isLinkConfirmed } from '../../src/cloud-link.js';
 import { readBases, writeBases } from '../../src/draft-bases.js';
 import { MANIFEST_FILENAME } from '../../src/constants.js';
@@ -94,8 +94,8 @@ describe('poli init --starter', () => {
 	});
 
 	async function login() {
-		await writeCredentials(
-			{ session: 'sess', user: { id: 'u', name: 'X', email: 'x@x.com' }, orgs: {} },
+		await seedSession(
+			{ session: 'sess', user: { id: 'u', name: 'X', email: 'x@x.com' } },
 			fakeHome
 		);
 	}
@@ -223,12 +223,11 @@ describe('poli init --starter', () => {
 
 	it('refuses a session issued by another API origin, before any call', async () => {
 		vi.stubEnv('POLI_API_URL', '');
-		await writeCredentials(
+		await seedSession(
 			{
 				origin: 'https://api-develop.poli.page',
 				session: 'sess',
 				user: { id: 'u', name: 'X', email: 'x@x.com' },
-				orgs: {},
 			},
 			fakeHome
 		);

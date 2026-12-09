@@ -103,12 +103,11 @@ describe('CI integration with POLI_PAGE_API_KEY', () => {
 
 	it('credentials file precedence: the env var wins over a session', async () => {
 		process.env.POLI_PAGE_API_KEY = testApiKey('live');
-		const { writeCredentials } = await import('../src/credentials.js');
-		await writeCredentials(
+		const { seedSession } = await import('./helpers/session.js');
+		await seedSession(
 			{
 				session: 'session-from-login',
 				user: { id: '1', name: 'X', email: 'x@x.com' },
-				orgs: {},
 			},
 			fakeHome
 		);

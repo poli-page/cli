@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **`poli login` names itself to the approval page**: the device request sends `X-Poli-Client: cli`, so the page shows that the CLI asks, instead of an unknown application. (poli-page/poli-page#1806)
+- **A session the API ended gets a clear message and exit `4`.** A `401` to a call made with the `poli login` session (`SESSION_EXPIRED`, `UNAUTHORIZED`, or `MISSING_API_KEY` on `/v1/*`) deletes the stored token, keeps the API origin, URL and email, and prints `Your session has ended (expired or revoked). Run \`poli login\`.` A `401` to a call made with `POLI_PAGE_API_KEY` keeps the key errors and leaves the stored session alone. A `403 DEVICE_SESSION_NOT_ALLOWED` prints `This action needs the dashboard: <dashboardUrl>` and exits `4`. (poli-page/poli-page#1806)
+
+### Changed
+- **Behaviour change: the session token is stored in the OS keychain, in the entry the desktop editor shares** (macOS Keychain, Windows Credential Manager, Linux Secret Service; service `poli-page`, account = the API origin), through the new dependency `@napi-rs/keyring`. `~/.polipage/credentials` becomes version 2 and keeps only `origin`, `apiUrl` (when you chose it), `email` and `tokenStore`. With no keychain available (a Linux host without a Secret Service, a container, a refused store) the token stays in the file with `tokenStore: "file"`, and a warning says so at login and once a day. A file written by an earlier CLI is moved on first use: the token is written to the keychain and read back before the file is rewritten without it (and without the old `user` and `orgs` fields); if either step fails the file is left as it was, with the warning. A login to another API origin deletes the previous origin's entry. (poli-page/poli-page#1792)
+- **Behaviour change: `poli logout` deletes the keychain entry and the credentials file before the revoke**; an entry that cannot be deleted exits `6`, like a file that cannot be. A revoke the API answers `401` (the session had already ended) counts as done. Since the editor shares the entry, logging out of the CLI logs the editor out too. (poli-page/poli-page#1792)
+- **Behaviour change: `poli whoami --json` without a linked project prints `user` as `{ email }`**: the credentials file no longer keeps the user's id and name. (poli-page/poli-page#1792)
+
 ## [0.15.0] - 2026-12-09
 
 ### Added

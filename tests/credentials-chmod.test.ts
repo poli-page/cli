@@ -3,11 +3,8 @@ import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/
 import * as fsPromises from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import {
-	writeCredentials,
-	writePrivateFile,
-	type StoredCredentials,
-} from '../src/credentials.js';
+import { saveSession, writePrivateFile } from '../src/credentials.js';
+import { fakeKeyring } from './helpers/fake-keyring.js';
 import { CREDENTIALS_DIR, CREDENTIALS_FILENAME } from '../src/constants.js';
 
 vi.mock('node:fs/promises', async (importOriginal) => {
@@ -15,14 +12,8 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 	return { ...actual, chmod: vi.fn(actual.chmod), rename: vi.fn(actual.rename) };
 });
 
-describe('writeCredentials when the file cannot be tightened', () => {
+describe('saveSession when the file cannot be tightened', () => {
 	let fakeHome: string;
-
-	const mockCredentials: StoredCredentials = {
-		session: 'test-session-token',
-		user: { id: 'user_1', name: 'Xavier', email: 'xavier@test.com' },
-		orgs: {},
-	};
 
 	beforeEach(async () => {
 		fakeHome = await mkdtemp(join(tmpdir(), 'poli-test-'));
@@ -35,6 +26,8 @@ describe('writeCredentials when the file cannot be tightened', () => {
 	});
 
 	it('should not write the secrets into a file it could not tighten', async () => {
+		// No keychain: the token goes into the file.
+		fakeKeyring.available = false;
 		const dir = join(fakeHome, CREDENTIALS_DIR);
 		const path = join(dir, CREDENTIALS_FILENAME);
 		await mkdir(dir, { mode: 0o700 });
@@ -47,7 +40,16 @@ describe('writeCredentials when the file cannot be tightened', () => {
 			await actual.chmod(target, mode);
 		});
 
-		await expect(writeCredentials(mockCredentials, fakeHome)).rejects.toThrow(/EPERM/);
+		await expect(
+			saveSession(
+				{
+					origin: 'https://api.poli.page',
+					email: 'xavier@test.com',
+					session: 'test-session-token',
+				},
+				fakeHome
+			)
+		).rejects.toThrow(/EPERM/);
 		expect(await readFile(path, 'utf-8')).toBe('{}\n');
 		expect(await readdir(dir)).toEqual([CREDENTIALS_FILENAME]);
 	});

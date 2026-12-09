@@ -7,12 +7,8 @@ import { join } from 'node:path';
 import { assertTrustedApiOrigin, assertVerificationUrl } from '../src/api-origin.js';
 import { createApiClient } from '../src/api-client.js';
 import { resolveAuth } from '../src/auth.js';
-import {
-	getSessionToken,
-	readCredentials,
-	writeCredentials,
-	type StoredCredentials,
-} from '../src/credentials.js';
+import { getSessionToken, readCredentials } from '../src/credentials.js';
+import { seedSession, type TestSession } from './helpers/session.js';
 import { executeDeviceLogin } from '../src/commands/auth.js';
 import { writeManifest } from '../src/manifest.js';
 import { createProgram } from '../src/program.js';
@@ -56,10 +52,9 @@ async function listen(
 	};
 }
 
-const SESSION: StoredCredentials = {
+const SESSION: TestSession = {
 	session: 'session-token-abc',
 	user: { id: 'user_1', name: 'Xavier', email: 'xavier@test.com' },
-	orgs: { acme: {} },
 };
 
 const ME = {
@@ -245,7 +240,7 @@ describe('the stored session is bound to the origin that issued it', () => {
 	});
 
 	it('a file without origin is the default origin: refused elsewhere', async () => {
-		await writeCredentials(SESSION, fakeHome);
+		await seedSession(SESSION, fakeHome);
 		vi.stubEnv('POLI_API_URL', 'https://api-develop.poli.page');
 		await expect(
 			resolveAuth({
@@ -265,7 +260,7 @@ describe('the stored session is bound to the origin that issued it', () => {
 	});
 
 	it('a session for origin A is refused for origin B', async () => {
-		await writeCredentials({ ...SESSION, origin: 'https://api-develop.poli.page' }, fakeHome);
+		await seedSession({ ...SESSION, origin: 'https://api-develop.poli.page' }, fakeHome);
 		vi.stubEnv('POLI_API_URL', 'https://api.poli.page');
 		await expect(
 			resolveAuth({
@@ -285,7 +280,7 @@ describe('the stored session is bound to the origin that issued it', () => {
 	});
 
 	it('getSessionToken refuses a session issued by another origin', async () => {
-		await writeCredentials({ ...SESSION, origin: 'https://api-develop.poli.page' }, fakeHome);
+		await seedSession({ ...SESSION, origin: 'https://api-develop.poli.page' }, fakeHome);
 		vi.stubEnv('POLI_API_URL', '');
 		await expect(getSessionToken(fakeHome)).rejects.toThrow(
 			expect.objectContaining({ exitCode: ExitCode.NOT_AUTHENTICATED })
@@ -380,7 +375,7 @@ describe('poli commands and the API URL', () => {
 	}
 
 	describe.each([
-		['a session', () => writeCredentials(SESSION, fakeHome)],
+		['a session', () => seedSession(SESSION, fakeHome)],
 		['POLI_PAGE_API_KEY', async () => vi.stubEnv('POLI_PAGE_API_KEY', testApiKey('live'))],
 	])('with %s', (_label, setupAuth) => {
 		it('ignores cloud.apiUrl from the manifest: nothing reaches it', async () => {
@@ -400,7 +395,7 @@ describe('poli commands and the API URL', () => {
 	});
 
 	it('honours cloud.apiUrl without a warning when it is the default URL', async () => {
-		await writeCredentials(SESSION, fakeHome);
+		await seedSession(SESSION, fakeHome);
 		await linkProject('https://api.poli.page');
 		await poli('whoami');
 		expect(fetchedUrls).toEqual(['https://api.poli.page/v1/me']);
@@ -408,7 +403,7 @@ describe('poli commands and the API URL', () => {
 	});
 
 	it('honours cloud.apiUrl when it equals the stored URL', async () => {
-		await writeCredentials(
+		await seedSession(
 			{ ...SESSION, apiUrl: 'https://api-develop.poli.page', origin: 'https://api-develop.poli.page' },
 			fakeHome
 		);
@@ -458,7 +453,7 @@ describe('poli commands and the API URL', () => {
 	});
 
 	it('never sends a session stored for one origin to another', async () => {
-		await writeCredentials(SESSION, fakeHome);
+		await seedSession(SESSION, fakeHome);
 		await linkProject();
 		const other = await listen(() => ({ status: 200, body: JSON.stringify(ME) }));
 		try {
@@ -472,7 +467,7 @@ describe('poli commands and the API URL', () => {
 	});
 
 	it('outside a linked folder, never lists organizations with a session from another origin', async () => {
-		await writeCredentials(SESSION, fakeHome);
+		await seedSession(SESSION, fakeHome);
 		const other = await listen(() => ({ status: 200, body: '[]' }));
 		try {
 			await poli('--api-url', other.origin, '--allow-insecure-api', 'whoami');
@@ -485,7 +480,7 @@ describe('poli commands and the API URL', () => {
 	});
 
 	it('poli link never lists organizations with a session from another origin', async () => {
-		await writeCredentials(SESSION, fakeHome);
+		await seedSession(SESSION, fakeHome);
 		await poli('--api-url', 'https://api-develop.poli.page', 'link');
 		expect(fetchedUrls).toEqual([]);
 		expect(process.exitCode).toBe(ExitCode.NOT_AUTHENTICATED);

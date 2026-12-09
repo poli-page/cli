@@ -3,13 +3,12 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { resolveAuth, SESSION_IGNORED_HINT } from '../src/auth.js';
-import { writeCredentials, type StoredCredentials } from '../src/credentials.js';
+import { seedSession, type TestSession } from './helpers/session.js';
 import { testApiKey } from './helpers/api-key.js';
 
-const baseCredentials: StoredCredentials = {
+const baseCredentials: TestSession = {
 	session: 'session-token-abc',
 	user: { id: 'user_1', name: 'Xavier', email: 'xavier@test.com' },
-	orgs: {},
 };
 
 describe('resolveAuth', () => {
@@ -33,7 +32,7 @@ describe('resolveAuth', () => {
 
 	describe('session mode (credentials present)', () => {
 		it('returns session mode with X-Poli-Org-Id when manifest orgId is provided', async () => {
-			await writeCredentials(baseCredentials, fakeHome);
+			await seedSession(baseCredentials, fakeHome);
 			const ctx = await resolveAuth({
 				manifestOrgId: 'org-123',
 				homeDir: fakeHome,
@@ -47,12 +46,12 @@ describe('resolveAuth', () => {
 		});
 
 		it('throws a friendly error when manifest has no orgId', async () => {
-			await writeCredentials(baseCredentials, fakeHome);
+			await seedSession(baseCredentials, fakeHome);
 			await expect(resolveAuth({ homeDir: fakeHome })).rejects.toThrow(/isn't linked/i);
 		});
 
 		it('gives way to POLI_PAGE_API_KEY when both are set', async () => {
-			await writeCredentials(baseCredentials, fakeHome);
+			await seedSession(baseCredentials, fakeHome);
 			process.env.POLI_PAGE_API_KEY = testApiKey('sandbox');
 			const ctx = await resolveAuth({
 				manifestOrgId: 'org-123',
@@ -67,7 +66,7 @@ describe('resolveAuth', () => {
 		});
 
 		it('refuses a malformed POLI_PAGE_API_KEY even with a session stored', async () => {
-			await writeCredentials(baseCredentials, fakeHome);
+			await seedSession(baseCredentials, fakeHome);
 			process.env.POLI_PAGE_API_KEY = 'not_a_key';
 			const refusal = resolveAuth({ manifestOrgId: 'org-123', homeDir: fakeHome });
 			await expect(refusal).rejects.toThrow(/POLI_PAGE_API_KEY must be/);

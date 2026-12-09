@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { executeInit } from '../../src/commands/init.js';
 import { executeLink, executeUnlink, parseAccessFlags } from '../../src/commands/link.js';
-import { writeCredentials } from '../../src/credentials.js';
+import { seedSession } from '../helpers/session.js';
 import { isLinkConfirmed, recordLink } from '../../src/cloud-link.js';
 import { readBases, writeBases } from '../../src/draft-bases.js';
 import { MANIFEST_FILENAME } from '../../src/constants.js';
@@ -36,11 +36,10 @@ describe('poli link / unlink', () => {
 		projectDir = await executeInit('test-project', { cwd: tempDir });
 
 		// Simulate logged-in user
-		await writeCredentials(
+		await seedSession(
 			{
 				session: 'mock-session',
 				user: { id: 'user_1', name: 'Xavier', email: 'xavier@test.com' },
-				orgs: { 'acme-corp': { testKey: 'pp_test_abc' } },
 			},
 			fakeHome
 		);
@@ -104,6 +103,8 @@ describe('poli link / unlink', () => {
 		});
 
 		it('does not cache an API key in credentials (CLI uses session auth)', async () => {
+			const { readCredentials } = await import('../../src/credentials.js');
+			const before = await readCredentials(fakeHome);
 			await executeLink({
 				cwd: projectDir,
 				orgSlug: 'acme-corp',
@@ -111,10 +112,8 @@ describe('poli link / unlink', () => {
 				homeDir: fakeHome,
 			});
 
-			const { readCredentials } = await import('../../src/credentials.js');
-			const creds = await readCredentials(fakeHome);
-			expect(creds?.orgs['acme-corp']?.testKey).toBe('pp_test_abc');
-			// the pre-existing test key stayed; no NEW key was minted
+			// The credentials file is as login left it: no key was minted or stored.
+			expect(await readCredentials(fakeHome)).toEqual(before);
 		});
 
 		it('sends the full project payload (manifest + templates) to createProject', async () => {

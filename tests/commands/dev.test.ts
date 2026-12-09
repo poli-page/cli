@@ -16,7 +16,7 @@ import {
 	type DevState,
 } from '../../src/commands/dev.js';
 import { createProgram } from '../../src/program.js';
-import { writeCredentials } from '../../src/credentials.js';
+import { seedSession } from '../helpers/session.js';
 import { isLinkConfirmed, recordLink } from '../../src/cloud-link.js';
 import { readManifest, writeManifest } from '../../src/manifest.js';
 import { setupTemplate } from '../helpers/setup-template.js';
@@ -209,11 +209,10 @@ async function setupLinkedProject(projectDir: string, fakeHome: string): Promise
 			templates: [],
 		})
 	);
-	await writeCredentials(
+	await seedSession(
 		{
 			session: 'sess-tok',
 			user: { id: 'u', name: 'X', email: 'x@x.com' },
-			orgs: { acme: {} },
 		},
 		fakeHome
 	);

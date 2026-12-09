@@ -3,7 +3,7 @@ import { mkdir, readdir, stat, writeFile } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import { serializeManifest, writeManifest } from '../manifest.js';
 import { parseManifestWithoutCloud, type PoliPageManifest } from '../manifest.schema.js';
-import { readCredentials, sessionFor } from '../credentials.js';
+import { hasStoredSession, readCredentials, sessionFor } from '../credentials.js';
 import { createApiClient, type ApiClient } from '../api-client.js';
 import { MANIFEST_FILENAME } from '../constants.js';
 import {
@@ -252,11 +252,11 @@ async function linkStarter(
 	options: InitStarterOptions
 ): Promise<{ link: StarterLink; cloud?: PoliPageManifest['cloud'] }> {
 	const credentials = await readCredentials(options.homeDir);
-	if (!credentials?.session) {
+	if (!credentials || !hasStoredSession(credentials)) {
 		return { link: { status: 'unlinked', reason: 'not-logged-in' } };
 	}
 
-	const session = sessionFor(credentials);
+	const session = await sessionFor(credentials, options.homeDir);
 	const client = options.apiClient ?? createApiClient();
 	const orgs = await client.getOrganizations(session);
 
