@@ -1,7 +1,14 @@
 import { hasStoredSession, readCredentials, storedSessionToken } from './credentials.js';
 
 export type AuthContext =
-	| { mode: 'session'; session: string; authorization: string; orgIdHeader: string }
+	| {
+			mode: 'session';
+			session: string;
+			authorization: string;
+			orgIdHeader: string;
+			/** The email stored with the session, for display only. */
+			email: string;
+	  }
 	| {
 			mode: 'api-key';
 			authorization: string;
@@ -76,6 +83,7 @@ export async function resolveAuth(options: ResolveAuthOptions = {}): Promise<Aut
 			session,
 			authorization: `Bearer ${session}`,
 			orgIdHeader: options.manifestOrgId,
+			email: credentials.email,
 		};
 	}
 

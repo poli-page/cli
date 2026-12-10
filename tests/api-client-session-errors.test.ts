@@ -4,8 +4,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import {
+	AccountDeletionScheduledError,
 	createApiClient,
 	DeviceSessionNotAllowedError,
+	OrgDeletionScheduledError,
 	InvalidApiKeyError,
 	MissingApiKeyError,
 	SESSION_MESSAGES,
@@ -173,6 +175,35 @@ describe('session errors (cli-spec §2, Session errors)', () => {
 		});
 	});
 
+	describe('deletion scheduled on a call made with the session (api-spec §15bis.12)', () => {
+		it.each([
+			[401, 'ORGANIZATION_DELETION_SCHEDULED', OrgDeletionScheduledError, '/v1/*'],
+			[403, 'ORGANIZATION_DELETION_SCHEDULED', OrgDeletionScheduledError, '/v1/*'],
+			[401, 'ACCOUNT_DELETION_SCHEDULED', AccountDeletionScheduledError, '/v1/*'],
+			[403, 'ACCOUNT_DELETION_SCHEDULED', AccountDeletionScheduledError, '/v1/*'],
+			[401, 'ORGANIZATION_DELETION_SCHEDULED', OrgDeletionScheduledError, '/api/*'],
+			[403, 'ACCOUNT_DELETION_SCHEDULED', AccountDeletionScheduledError, '/api/*'],
+		] as const)(
+			'%i %s on %s is not a session end: the stored session stays, exit 5',
+			async (status, code, type, family) => {
+				answer(status, { error: code });
+
+				const client = createApiClient(ORIGIN);
+				const error = await (
+					family === '/v1/*'
+						? client.getMe(`Bearer ${SESSION}`, ORG_ID)
+						: client.getOrganizations(SESSION)
+				).catch((e: unknown) => e);
+
+				expect(error).toBeInstanceOf(type);
+				expect(error).not.toBeInstanceOf(SessionEndedError);
+				expect(errorToExitCode(error)).toBe(ExitCode.NOT_AUTHORIZED);
+				expect(fakeKeyring.get('poli-page', ORIGIN)).toBe(SESSION);
+				expect(await readCredentials(fakeHome)).toEqual(sessionKept);
+			}
+		);
+	});
+
 	describe('401 on a call made with POLI_PAGE_API_KEY', () => {
 		it.each([
 			['MISSING_API_KEY', MissingApiKeyError],
@@ -191,6 +222,25 @@ describe('session errors (cli-spec §2, Session errors)', () => {
 				expect(errorToExitCode(error)).toBe(ExitCode.NOT_AUTHENTICATED);
 				expect(fakeKeyring.get('poli-page', ORIGIN)).toBe(SESSION);
 				expect(await readCredentials(fakeHome)).toEqual(sessionKept);
+			}
+		);
+
+		it.each([
+			['ORGANIZATION_DELETION_SCHEDULED', OrgDeletionScheduledError],
+			['ACCOUNT_DELETION_SCHEDULED', AccountDeletionScheduledError],
+		] as const)(
+			'%s is not reported as a key error, exits 5, and does not touch the stored session',
+			async (code, type) => {
+				answer(401, { error: code });
+
+				const error = await createApiClient(ORIGIN)
+					.getMe(`Bearer ${testApiKey('live')}`)
+					.catch((e: unknown) => e);
+
+				expect(error).toBeInstanceOf(type);
+				expect(error).not.toBeInstanceOf(InvalidApiKeyError);
+				expect(errorToExitCode(error)).toBe(ExitCode.NOT_AUTHORIZED);
+				expect(fakeKeyring.get('poli-page', ORIGIN)).toBe(SESSION);
 			}
 		);
 	});

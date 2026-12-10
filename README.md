@@ -274,6 +274,11 @@ $ poli whoami
 xavier@example.com (session, 2 organizations: acme, demo-corp)
   Run `poli link` inside a project to bind it to an organization.
 
+# Inside a project linked to an organization you are not a member of (exit 5)
+$ poli whoami
+xavier@example.com (session, 2 organizations: acme, demo-corp)
+This project is linked to other-org, which xavier@example.com is not a member of. Run `poli unlink`, then `poli link` to link it to one of your organizations, or `poli login` with another account.
+
 # Programmatic (API key)
 $ POLI_PAGE_API_KEY=pp_live_xxx poli whoami
 pp_live_xxx…abcd @ acme (api-key, environment=live)
@@ -283,7 +288,7 @@ $ POLI_PAGE_API_KEY=pp_staging_xxx poli whoami
 pp_staging_xxx…abcd @ acme (api-key, environment=staging, role=admin)
 ```
 
-Flag: `--json` to dump the raw `/v1/me` payload (or, in `session-no-org` mode, `{ mode, user, orgs }`, where `user` is `{ email }`: the credentials file keeps no other identity).
+Flag: `--json` to dump the raw `/v1/me` payload (or, in `session-no-org` mode, `{ mode, user, orgs }`, where `user` is `{ email }`: the credentials file keeps no other identity). In a folder linked to an organization the session's user is not a member of (`403 NOT_A_MEMBER`), it prints the `session-no-org` shape with `linkedOrg: { slug, accessible: false }` added, and exits `5`.
 
 ### Cloud sync
 
@@ -778,7 +783,7 @@ Imperative commands (`init` without `--starter`, `new`, `link`, `unlink`, `logou
 | `2`  | Invalid usage (bad args, template not found, project not published in that environment, `PROJECT_NOT_FOUND`, non-TTY context where TTY is required) |
 | `3`  | Network / API error (timeout, 5xx, unspecified 4xx)                                                    |
 | `4`  | Not authenticated: run `poli login` or set `POLI_PAGE_API_KEY`; or the API answered `MISSING_API_KEY`, `INVALID_API_KEY` or `API_KEY_EXPIRED`; or the session ended; or the action needs the dashboard (`DEVICE_SESSION_NOT_ALLOWED`); or `poli login` timed out |
-| `5`  | Not authorized (insufficient role, protected environment, `PROJECT_OUT_OF_SCOPE`, `PROJECT_ROLE_REQUIRED`, `PROJECT_ACCESS_REQUIRES_PRO`, `THUMBNAILS_NOT_AVAILABLE`) |
+| `5`  | Not authorized (insufficient role, protected environment, `PROJECT_OUT_OF_SCOPE`, `PROJECT_ROLE_REQUIRED`, `PROJECT_ACCESS_REQUIRES_PRO`, `THUMBNAILS_NOT_AVAILABLE`, `NOT_A_MEMBER`, an organization in payment grace, cancelled, or scheduled for deletion, an account scheduled for deletion) |
 | `6`  | Invalid local state (no project, invalid `poli-page.json`, project not linked, empty folder where required, a credentials file or keychain entry `poli logout` cannot delete) |
 | `7`  | Conflict: files changed both here and in the cloud draft, not settled (see [conflicts](#conflicts))     |
 
@@ -922,6 +927,14 @@ The key passed its expiry date (`API_KEY_EXPIRED`). Create a new key on the dash
 ### `This API key is restricted to other projects. Use a key that includes this project, or create one in the dashboard (API keys).`
 
 The key is limited to some projects and this folder's project is not one of them (`PROJECT_OUT_OF_SCOPE`). Use a key that includes the project, or create one on the dashboard's API keys page. Exit code `5`.
+
+### `This organization is scheduled for deletion: until then it is read-only, and its API keys are refused...`
+
+An owner scheduled the deletion of the organization (`ORGANIZATION_DELETION_SCHEDULED`). Until the erasure, a session can read but not write (`403`), and every API key of the organization is refused, reads included (`401`; the key is not invalid, and works again if the deletion is cancelled). An owner can cancel the deletion in the dashboard (organization settings). Exit code `5`.
+
+### `Your account is scheduled for deletion: until then, Poli Page refuses your session and your personal API keys...`
+
+The deletion of your account is scheduled (`ACCOUNT_DELETION_SCHEDULED`): the API refuses your calls (`403`) and your personal API keys (`401`). Sign in to the dashboard to cancel the deletion. Exit code `5`.
 
 ### `Project not found: it does not exist in this organization, or it is restricted and you have no access to it...`
 

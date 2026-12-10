@@ -11,7 +11,7 @@ import { writeManifest } from '../../src/manifest.js';
 import { createProgram } from '../../src/program.js';
 import { CREDENTIALS_DIR } from '../../src/constants.js';
 import { ExitCode, errorToExitCode } from '../../src/exit-codes.js';
-import type { ApiClient, MeResponse } from '../../src/api-client.js';
+import { NotAMemberError, type ApiClient, type MeResponse } from '../../src/api-client.js';
 import { createFakeApiClient } from '../helpers/fake-api-client.js';
 import { testApiKey } from '../helpers/api-key.js';
 import { readOnlyDirBlocksUnlink } from '../helpers/dir-permissions.js';
@@ -1121,6 +1121,43 @@ describe('auth commands', () => {
 			).rejects.toThrow(/Not logged in/i);
 		});
 
+		it('NOT_A_MEMBER on the linked org: the session identity, its orgs and the linked slug', async () => {
+			await setupSessionCreds();
+			await setupLinkedProject();
+			const client = createMockApiClient({
+				getMe: async () => {
+					throw new NotAMemberError('Not a member of this organization');
+				},
+				getOrganizations: async (session) => {
+					expect(session).toBe('session-token');
+					return [{ id: '5c1e6f0a-7d2b-4e8c-9a31-2f4b6d8e0c17', slug: 'other', name: 'Other Co' }];
+				},
+			});
+
+			const result = await executeWhoami({ cwd: projectDir, homeDir: fakeHome, apiClient: client });
+
+			expect(result).toEqual({
+				mode: 'session-no-org',
+				user: { email: 'xavier@test.com' },
+				orgs: [{ id: '5c1e6f0a-7d2b-4e8c-9a31-2f4b6d8e0c17', slug: 'other', name: 'Other Co' }],
+				linkedOrg: { slug: 'acme', accessible: false },
+			});
+		});
+
+		it('NOT_A_MEMBER with an API key is the error itself (a key sends no linked org)', async () => {
+			await setupLinkedProject();
+			process.env.POLI_PAGE_API_KEY = testApiKey('live');
+			const client = createMockApiClient({
+				getMe: async () => {
+					throw new NotAMemberError('Not a member of this organization');
+				},
+			});
+
+			await expect(
+				executeWhoami({ cwd: projectDir, homeDir: fakeHome, apiClient: client })
+			).rejects.toBeInstanceOf(NotAMemberError);
+		});
+
 		it('does not require a manifest in api-key mode', async () => {
 			process.env.POLI_PAGE_API_KEY = testApiKey('test');
 
@@ -1264,6 +1301,93 @@ describe('auth commands', () => {
 			expect(errors.join('\n')).toMatch(/^Not logged in/);
 			expect(logs).toEqual([]);
 			expect(fetch).not.toHaveBeenCalled();
+		});
+
+		describe('a session in a folder linked to an org it is not a member of (403 NOT_A_MEMBER)', () => {
+			beforeEach(async () => {
+				await seedSession(
+					{
+						session: 'session-token',
+						user: { id: 'user_1', name: 'Xavier', email: 'xavier@test.com' },
+					},
+					fakeHome
+				);
+				await writeManifest(projectDir, {
+					project: { name: 'p' },
+					cloud: {
+						orgSlug: 'test-org',
+						orgId: '3b241101-e2bb-4255-8caf-4136c566a962',
+						projectSlug: 'p',
+						projectId: '8274f64d-4ea2-4f96-b596-5727a7b17268',
+					},
+				});
+				vi.mocked(fetch).mockImplementation(async (input) => {
+					const url = String(input);
+					if (url === `${API_URL}/v1/me`) {
+						return new Response(JSON.stringify({ error: 'NOT_A_MEMBER' }), {
+							status: 403,
+							headers: { 'Content-Type': 'application/json' },
+						});
+					}
+					if (url === `${API_URL}/api/organizations`) {
+						return new Response(
+							JSON.stringify([
+								{ id: '5c1e6f0a-7d2b-4e8c-9a31-2f4b6d8e0c17', slug: 'acme', name: 'Acme' },
+								{ id: '9d2f7a1b-3c4e-4f5a-8b6c-7d8e9f0a1b2c', slug: 'demo-corp', name: 'Demo' },
+							]),
+							{ status: 200, headers: { 'Content-Type': 'application/json' } }
+						);
+					}
+					return new Response('unexpected', { status: 500 });
+				});
+			});
+
+			it('prints the identity on stdout, the hint on stderr, and exits 5', async () => {
+				await whoami();
+				expect(logs).toEqual(['xavier@test.com (session, 2 organizations: acme, demo-corp)']);
+				expect(errors).toEqual([
+					'This project is linked to test-org, which xavier@test.com is not a member of. Run `poli unlink`, then `poli link` to link it to one of your organizations, or `poli login` with another account.',
+				]);
+				expect(process.exitCode).toBe(ExitCode.NOT_AUTHORIZED);
+			});
+
+			it('--json: the session-no-org shape with linkedOrg, and exits 5', async () => {
+				await createProgram().parseAsync(['whoami', '--json'], { from: 'user' });
+				expect(JSON.parse(logs.join('\n'))).toEqual({
+					mode: 'session-no-org',
+					user: { email: 'xavier@test.com' },
+					orgs: [
+						{ id: '5c1e6f0a-7d2b-4e8c-9a31-2f4b6d8e0c17', slug: 'acme', name: 'Acme' },
+						{ id: '9d2f7a1b-3c4e-4f5a-8b6c-7d8e9f0a1b2c', slug: 'demo-corp', name: 'Demo' },
+					],
+					linkedOrg: { slug: 'test-org', accessible: false },
+				});
+				expect(errors).toEqual([]);
+				expect(process.exitCode).toBe(ExitCode.NOT_AUTHORIZED);
+			});
+		});
+
+		it.each([
+			[
+				'ORGANIZATION_DELETION_SCHEDULED',
+				'This organization is scheduled for deletion: until then it is read-only, and its API keys are refused. An owner can cancel the deletion in the dashboard (organization settings).',
+			],
+			[
+				'ACCOUNT_DELETION_SCHEDULED',
+				'Your account is scheduled for deletion: until then, Poli Page refuses your session and your personal API keys. Sign in to the dashboard to cancel the deletion.',
+			],
+		])('401 %s on the API key: the readable message on stderr, exit 5', async (code, message) => {
+			vi.stubEnv('POLI_PAGE_API_KEY', testApiKey('live'));
+			vi.mocked(fetch).mockResolvedValue(
+				new Response(JSON.stringify({ error: code }), {
+					status: 401,
+					headers: { 'Content-Type': 'application/json' },
+				})
+			);
+			await whoami();
+			expect(errors).toEqual([message]);
+			expect(logs).toEqual([]);
+			expect(process.exitCode).toBe(ExitCode.NOT_AUTHORIZED);
 		});
 
 		it('an API error on /v1/me: exit 3 with its detail on stderr, nothing on stdout', async () => {

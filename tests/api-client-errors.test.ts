@@ -25,6 +25,9 @@ import {
 	ProjectRoleRequiredError,
 	ProjectAccessRequiresProError,
 	PROJECT_ACCESS_MESSAGES,
+	OrgDeletionScheduledError,
+	AccountDeletionScheduledError,
+	DELETION_MESSAGES,
 	NetworkError,
 } from '../src/api-client.js';
 import { ExitCode, errorToExitCode } from '../src/exit-codes.js';
@@ -220,6 +223,47 @@ describe('api-client error mapping', () => {
 					'Restricting a project needs the Pro plan or above. Run `poli link` without `--access restricted` or `--team`, or upgrade the organization in the dashboard (Billing).'
 				);
 				expect(errorToExitCode(err)).toBe(ExitCode.NOT_AUTHORIZED);
+			});
+		});
+
+		describe('deletion errors (api-spec §15bis.12)', () => {
+			it.each([
+				['ORGANIZATION_DELETION_SCHEDULED', 403, OrgDeletionScheduledError],
+				['ORGANIZATION_DELETION_SCHEDULED', 401, OrgDeletionScheduledError],
+				['ACCOUNT_DELETION_SCHEDULED', 403, AccountDeletionScheduledError],
+				['ACCOUNT_DELETION_SCHEDULED', 401, AccountDeletionScheduledError],
+			] as const)(
+				'maps %s (%i) to its class with the fixed message, keeps the status, and exits 5',
+				async (code, status, ctor) => {
+					mockFetchOnce(status, envelope(code, `server says ${code}`));
+					const err = await callAnyEndpoint().catch((e) => e);
+					expect(err).toBeInstanceOf(ctor);
+					expect(err.code).toBe(code);
+					expect(err.httpStatus).toBe(status);
+					expect(err.message).toBe(DELETION_MESSAGES[code]);
+					expect(errorToExitCode(err)).toBe(ExitCode.NOT_AUTHORIZED);
+				}
+			);
+
+			it('a 401 ORGANIZATION_DELETION_SCHEDULED on an API key is not reported as an invalid key', async () => {
+				mockFetchOnce(401, envelope('ORGANIZATION_DELETION_SCHEDULED'));
+				const err = await createApiClient('https://api.poli.page')
+					.getMe(`Bearer ${testApiKey('live')}`)
+					.catch((e) => e);
+				expect(err).toBeInstanceOf(OrgDeletionScheduledError);
+				expect(err).not.toBeInstanceOf(InvalidApiKeyError);
+				expect(err.message).toBe(
+					'This organization is scheduled for deletion: until then it is read-only, and its API keys are refused. An owner can cancel the deletion in the dashboard (organization settings).'
+				);
+				expect(errorToExitCode(err)).toBe(ExitCode.NOT_AUTHORIZED);
+			});
+
+			it('reads the account message as the spec gives it', async () => {
+				mockFetchOnce(401, envelope('ACCOUNT_DELETION_SCHEDULED'));
+				const err = await callAnyEndpoint().catch((e) => e);
+				expect(err.message).toBe(
+					'Your account is scheduled for deletion: until then, Poli Page refuses your session and your personal API keys. Sign in to the dashboard to cancel the deletion.'
+				);
 			});
 		});
 
