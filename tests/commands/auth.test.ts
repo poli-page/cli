@@ -1,12 +1,12 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { executeLogout, executeWhoami, executeDeviceLogin } from '../../src/commands/auth.js';
-import { getSessionToken, readCredentials } from '../../src/credentials.js';
+import { getSessionToken, NO_KEYCHAIN_WARNING, readCredentials } from '../../src/credentials.js';
 import { seedSession } from '../helpers/session.js';
-import { fakeKeyring } from '../helpers/fake-keyring.js';
+import { FakeAsyncEntry, fakeKeyring } from '../helpers/fake-keyring.js';
 import { writeManifest } from '../../src/manifest.js';
 import { createProgram } from '../../src/program.js';
 import { CREDENTIALS_DIR } from '../../src/constants.js';
@@ -486,6 +486,22 @@ describe('auth commands', () => {
 			expect(fetchedHeaders[request].get('X-Poli-Client')).toBe('cli');
 		});
 
+		it('without a keychain: prints the warning once the spinner has said logged in', async () => {
+			fakeKeyring.available = false;
+			vi.mocked(console.error).mockImplementation((msg: unknown = '') => {
+				output += `${stripVTControlCharacters(String(msg))}\n`;
+			});
+
+			await poli('login');
+
+			expect(process.exitCode).toBeUndefined();
+			const loggedIn = output.indexOf('Logged in as X (x@test.com)');
+			const warning = output.indexOf(NO_KEYCHAIN_WARNING);
+			expect(loggedIn).toBeGreaterThanOrEqual(0);
+			expect(warning).toBeGreaterThan(loggedIn);
+			expect(output.split(NO_KEYCHAIN_WARNING)).toHaveLength(2);
+		});
+
 		it('refuses to open a verification URL on another site: prints it and exits non-zero', async () => {
 			verificationUrl = 'smb://attacker.example/share';
 			await poli('login');
@@ -803,6 +819,81 @@ describe('auth commands', () => {
 			expect(logs).toEqual(['Logged out. Session revoked on https://api.poli.page.']);
 			expect(errors).toEqual([]);
 			expect(process.exitCode).toBeUndefined();
+		});
+
+		it('warns that the session was not revoked when the keychain will not give the token, and exits 0', async () => {
+			await storeSession('https://api.poli.page');
+			fakeKeyring.available = false;
+
+			await createProgram().parseAsync(['logout'], { from: 'user' });
+
+			expect(fetched).toEqual([]);
+			expect(errors).toEqual([
+				expect.stringMatching(
+					/^Warning: the session was not revoked on https:\/\/api\.poli\.page: it stays valid until it expires\.\n {2}The session could not be read from the OS keychain \(.+\)\.$/
+				),
+				expect.stringMatching(/^Could not remove the session from the OS keychain/),
+			]);
+			expect(logs).toEqual([]);
+			// The entry may still be there: like a file that cannot be deleted.
+			expect(process.exitCode).toBe(ExitCode.INVALID_LOCAL_STATE);
+			expect(await readCredentials(fakeHome)).toBeNull();
+		});
+
+		it('warns that the session was not revoked when the keychain reads nothing but deletes the entry, and exits 0', async () => {
+			await storeSession('https://api.poli.page');
+			// A store that refuses reads (locked for reading) but takes the delete.
+			const entries = fakeKeyring.entries;
+			vi.spyOn(FakeAsyncEntry.prototype, 'getPassword').mockRejectedValue(
+				new Error('Platform failure: locked')
+			);
+
+			await createProgram().parseAsync(['logout'], { from: 'user' });
+
+			expect(fetched).toEqual([]);
+			expect(errors).toEqual([
+				'Warning: the session was not revoked on https://api.poli.page: it stays valid until it expires.\n  The session could not be read from the OS keychain (Platform failure: locked).',
+			]);
+			expect(logs).toEqual(['Logged out: local credentials removed.']);
+			expect(process.exitCode).toBeUndefined();
+			expect(entries.size).toBe(0);
+			expect(await readCredentials(fakeHome)).toBeNull();
+		});
+
+		it.each([
+			['of a later version', JSON.stringify({ version: 3, origin: 'https://api.poli.page' })],
+			['that is not JSON', '{ damaged'],
+		])(
+			"with a credentials file %s: deletes the keychain entry of this run's API and revokes its token",
+			async (_, content) => {
+				await storeSession('https://api.poli.page');
+				await writeFile(join(fakeHome, CREDENTIALS_DIR, 'credentials'), content);
+
+				await createProgram().parseAsync(['logout'], { from: 'user' });
+
+				expect(fetched).toEqual([
+					{ url: 'https://api.poli.page/api/auth/sign-out', authorization: 'Bearer tok' },
+				]);
+				expect(fakeKeyring.get('poli-page', 'https://api.poli.page')).toBeUndefined();
+				expect(logs).toEqual(['Logged out. Session revoked on https://api.poli.page.']);
+				expect(errors).toEqual([]);
+				expect(process.exitCode).toBeUndefined();
+				expect(await readCredentials(fakeHome)).toBeNull();
+			}
+		);
+
+		it('with a credentials file it cannot read and no keychain: removes the file, exits 0', async () => {
+			fakeKeyring.available = false;
+			await mkdir(join(fakeHome, CREDENTIALS_DIR), { recursive: true });
+			await writeFile(join(fakeHome, CREDENTIALS_DIR, 'credentials'), '{ damaged');
+
+			await createProgram().parseAsync(['logout'], { from: 'user' });
+
+			expect(fetched).toEqual([]);
+			expect(logs).toEqual(['Logged out.']);
+			expect(errors).toEqual([]);
+			expect(process.exitCode).toBeUndefined();
+			expect(await readCredentials(fakeHome)).toBeNull();
 		});
 
 		it('says logged out with nothing to revoke when no session is stored', async () => {

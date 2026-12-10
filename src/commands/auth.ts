@@ -1,15 +1,14 @@
 import { Command } from 'commander';
 import {
 	clearCredentials,
-	hasStoredSession,
 	readCredentials,
 	saveSession,
-	sessionFor,
+	warnNoKeychainAtLogin,
 	type TokenStore,
 	type UserInfo,
 } from '../credentials.js';
 import { readCloudLink } from '../manifest.js';
-import { resolveAuth } from '../auth.js';
+import { ProjectNotLinkedError, resolveAuth } from '../auth.js';
 import {
 	createApiClient,
 	SessionEndedError,
@@ -144,7 +143,9 @@ export async function executeDeviceLogin(
 				const origin = apiOrigin();
 				let orgs: string[] = [];
 				try {
-					orgs = (await client.getOrganizations(result.sessionToken)).map((org) => org.slug);
+					orgs = (await client.getOrganizations(result.sessionToken)).map(
+						(org) => org.slug
+					);
 				} catch {
 					// Orgs fetch may fail — that's ok
 				}
@@ -158,7 +159,13 @@ export async function executeDeviceLogin(
 					},
 					options.homeDir
 				);
-				return { origin, ...(apiUrl ? { apiUrl } : {}), user: result.user, orgs, tokenStore };
+				return {
+					origin,
+					...(apiUrl ? { apiUrl } : {}),
+					user: result.user,
+					orgs,
+					tokenStore,
+				};
 			}
 
 			if (result.status === 'expired') {
@@ -205,16 +212,28 @@ function errorMessage(error: unknown): string {
 export async function executeLogout(options: LogoutOptions = {}): Promise<LogoutResult> {
 	const credentials = await readCredentials(options.homeDir);
 	const cleared = await clearCredentials(credentials, options.homeDir);
+	const origin = cleared.origin;
 	const kept = {
 		...(cleared.fileError !== undefined ? { fileError: cleared.fileError } : {}),
-		...(credentials && cleared.keychainError !== undefined
-			? { keychainError: { origin: credentials.origin, reason: cleared.keychainError } }
+		...(origin !== undefined && cleared.keychainError !== undefined
+			? { keychainError: { origin, reason: cleared.keychainError } }
 			: {}),
 	};
-	if (!credentials || cleared.session === undefined) return { status: 'not-logged-in', ...kept };
-	// Revoked where it was issued: sending it to the API this run targets
-	// would hand the token to another origin.
-	const origin = credentials.origin;
+	if (origin === undefined) return { status: 'not-logged-in', ...kept };
+	// The file says the token is in the keychain, which would not give it:
+	// the session cannot be revoked and stays valid on the API.
+	if (cleared.session === undefined && cleared.keychainReadError !== undefined) {
+		return {
+			status: 'revoke-failed',
+			origin,
+			reason: `The session could not be read from the OS keychain (${cleared.keychainReadError}).`,
+			...kept,
+		};
+	}
+	if (cleared.session === undefined) return { status: 'not-logged-in', ...kept };
+	// Revoked where it was issued (the file's origin; this run's for a file
+	// it cannot read, whose entry was looked up there): sending it to another
+	// API would hand the token to another origin.
 	try {
 		const client = options.apiClient ?? createApiClient(origin);
 		await client.signOut(cleared.session);
@@ -255,21 +274,17 @@ export async function executeWhoami(options: WhoamiOptions = {}): Promise<Whoami
 	} catch (err) {
 		// Session is present but no linked project — fall back to listing the
 		// orgs the session can see. Identity check should work from anywhere.
-		if (err instanceof Error && /isn't linked/i.test(err.message)) {
-			const credentials = await readCredentials(options.homeDir);
-			if (credentials && hasStoredSession(credentials)) {
-				const session = await sessionFor(credentials, options.homeDir);
-				let orgs: Array<{ id: string; slug: string; name: string }>;
-				try {
-					orgs = await client.getOrganizations(session);
-				} catch (error) {
-					// The API ended the session: its own message and exit code.
-					if (error instanceof SessionEndedError) throw error;
-					// network / API issue — the session is not usable now.
-					throw new Error('Not logged in. Run `poli login` or set POLI_PAGE_API_KEY.');
-				}
-				return { mode: 'session-no-org', user: { email: credentials.email }, orgs };
+		if (err instanceof ProjectNotLinkedError) {
+			let orgs: Array<{ id: string; slug: string; name: string }>;
+			try {
+				orgs = await client.getOrganizations(err.session);
+			} catch (error) {
+				// The API ended the session: its own message and exit code.
+				if (error instanceof SessionEndedError) throw error;
+				// network / API issue — the session is not usable now.
+				throw new Error('Not logged in. Run `poli login` or set POLI_PAGE_API_KEY.');
 			}
+			return { mode: 'session-no-org', user: { email: err.email }, orgs };
 		}
 		throw err;
 	}
@@ -316,6 +331,8 @@ export function registerAuthCommands(program: Command) {
 							(orgCount > 0 ? ` — ${orgCount} organization(s)` : '')
 					)
 				);
+				// After the spinner: a line printed while it spins is overwritten.
+				if (result.tokenStore === 'file') await warnNoKeychainAtLogin();
 			} catch (error) {
 				spinner.fail(chalk.red(error instanceof Error ? error.message : 'Login failed'));
 				process.exitCode = errorToExitCode(error);

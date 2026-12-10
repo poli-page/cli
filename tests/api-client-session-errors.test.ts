@@ -208,24 +208,30 @@ describe('session errors (cli-spec §2, Session errors)', () => {
 
 			expect(error).toBeInstanceOf(DeviceSessionNotAllowedError);
 			expect((error as Error).message).toBe(
-				'This action needs the dashboard: https://app.poli.page/'
+				'This action needs the dashboard: https://app.poli.page'
 			);
 			expect(errorToExitCode(error)).toBe(ExitCode.NOT_AUTHENTICATED);
 			expect(fakeKeyring.get('poli-page', ORIGIN)).toBe(SESSION);
 		});
 
-		it.each([['javascript:alert(1)'], ['not a url'], [42], [undefined]])(
-			'leaves out a dashboardUrl that is not an http(s) URL (%s)',
-			async (dashboardUrl) => {
-				answer(403, { error: 'DEVICE_SESSION_NOT_ALLOWED', dashboardUrl });
+		it.each([
+			['javascript:alert(1)'],
+			['not a url'],
+			['https://app.poli.page/\u001b[2Jcleared'],
+			['https://app.poli.page/\u009b2J'],
+			[' https://app.poli.page'],
+			['https://app.poli.page/\nforged line'],
+			[42],
+			[undefined],
+		])('leaves out a dashboardUrl that is not an http(s) URL (%s)', async (dashboardUrl) => {
+			answer(403, { error: 'DEVICE_SESSION_NOT_ALLOWED', dashboardUrl });
 
-				const error = await createApiClient(ORIGIN)
-					.getOrganizations(SESSION)
-					.catch((e: unknown) => e);
+			const error = await createApiClient(ORIGIN)
+				.getOrganizations(SESSION)
+				.catch((e: unknown) => e);
 
-				expect(error).toBeInstanceOf(DeviceSessionNotAllowedError);
-				expect((error as Error).message).toBe('This action needs the dashboard.');
-			}
-		);
+			expect(error).toBeInstanceOf(DeviceSessionNotAllowedError);
+			expect((error as Error).message).toBe('This action needs the dashboard.');
+		});
 	});
 });

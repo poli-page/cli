@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { resolveAuth, SESSION_IGNORED_HINT } from '../src/auth.js';
 import { seedSession, type TestSession } from './helpers/session.js';
 import { testApiKey } from './helpers/api-key.js';
+import { fakeKeyring } from './helpers/fake-keyring.js';
 
 const baseCredentials: TestSession = {
 	session: 'session-token-abc',
@@ -78,6 +79,34 @@ describe('resolveAuth', () => {
 			const refusal = resolveAuth({ homeDir: fakeHome });
 			await expect(refusal).rejects.toThrow(/POLI_PAGE_API_KEY must be/);
 			await expect(refusal).rejects.not.toThrow(SESSION_IGNORED_HINT);
+		});
+	});
+
+	describe('a credentials file whose keychain entry is gone (a logout from the editor)', () => {
+		beforeEach(async () => {
+			await seedSession(baseCredentials, fakeHome);
+			fakeKeyring.entries.clear();
+		});
+
+		it('counts as not logged in, linked or not', async () => {
+			await expect(
+				resolveAuth({ manifestOrgId: 'org-123', homeDir: fakeHome })
+			).rejects.toThrow(/Not logged in/);
+			await expect(resolveAuth({ homeDir: fakeHome })).rejects.toThrow(/Not logged in/);
+		});
+
+		it('adds no session hint to POLI_PAGE_API_KEY', async () => {
+			process.env.POLI_PAGE_API_KEY = testApiKey('sandbox');
+			expect(await resolveAuth({ manifestOrgId: 'org-123', homeDir: fakeHome })).toEqual({
+				mode: 'api-key',
+				authorization: `Bearer ${testApiKey('sandbox')}`,
+				environment: 'sandbox',
+			});
+
+			process.env.POLI_PAGE_API_KEY = 'not_a_key';
+			await expect(resolveAuth({ homeDir: fakeHome })).rejects.not.toThrow(
+				SESSION_IGNORED_HINT
+			);
 		});
 	});
 

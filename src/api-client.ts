@@ -188,12 +188,16 @@ export class DeviceSessionNotAllowedError extends ApiError {
 	}
 }
 
-/** `value` as a normalised http(s) URL (control characters percent-encoded), else `null`. */
+/**
+ * `value` as given, when it is an http(s) URL, else `null`. It is printed as
+ * the server wrote it (no slash added), so one with a control character (a
+ * terminal escape) or a space is refused: the URL parser would hide those.
+ */
 function httpUrl(value: unknown): string | null {
-	if (typeof value !== 'string') return null;
+	if (typeof value !== 'string' || /[\s\p{Cc}]/u.test(value)) return null;
 	try {
 		const url = new URL(value);
-		return url.protocol === 'https:' || url.protocol === 'http:' ? url.href : null;
+		return url.protocol === 'https:' || url.protocol === 'http:' ? value : null;
 	} catch {
 		return null;
 	}

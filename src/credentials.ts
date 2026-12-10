@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { readFile, mkdir, chmod, open, rename, unlink } from 'node:fs/promises';
+import { readFile, mkdir, chmod, open, rename, stat, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
 import {
@@ -48,6 +48,12 @@ export interface StoredCredentials {
 	email: string;
 	tokenStore: TokenStore | undefined;
 	session?: string;
+	/**
+	 * A version 2 file with `tokenStore: "keychain"` that still holds a
+	 * `session`: the token is not used, and the file is rewritten without it
+	 * on the next read of the session ({@link resolveSessionToken}).
+	 */
+	staleSession?: true;
 }
 
 export const NO_KEYCHAIN_WARNING =
@@ -86,6 +92,9 @@ function parseCredentials(raw: unknown): StoredCredentials | null {
 			email: optionalString(raw.email) ?? '',
 			tokenStore: raw.tokenStore,
 			...(raw.tokenStore === 'file' && session ? { session } : {}),
+			...(raw.tokenStore === 'keychain' && raw.session !== undefined
+				? { staleSession: true as const }
+				: {}),
 		};
 	}
 	if (raw.version !== undefined) return null;
@@ -116,9 +125,26 @@ export async function readCredentials(homeDir?: string): Promise<StoredCredentia
 	}
 }
 
-/** A session is stored: in the keychain, or in the file. */
-export function hasStoredSession(credentials: StoredCredentials | null): boolean {
+/** The file says a session is stored: in the keychain, or in the file itself. */
+function fileNamesSession(credentials: StoredCredentials | null): credentials is StoredCredentials {
 	return credentials !== null && (credentials.tokenStore === 'keychain' || !!credentials.session);
+}
+
+/**
+ * A session is stored: the file's `session`, or the keychain entry the file
+ * names. A file whose entry is gone (deleted by a logout from the editor, or
+ * after the API ended the session) is no session. A keychain that cannot be
+ * read counts as one, since the file says it is there. Reads the keychain,
+ * not the token's origin: use {@link storedSessionToken} for the token.
+ */
+export async function hasStoredSession(credentials: StoredCredentials | null): Promise<boolean> {
+	if (!fileNamesSession(credentials)) return false;
+	if (credentials.tokenStore !== 'keychain') return true;
+	try {
+		return (await osKeychain.get(credentials.origin)) !== null;
+	} catch {
+		return true;
+	}
 }
 
 async function writeCredentialsFile(file: CredentialsFileV2, homeDir?: string): Promise<void> {
@@ -193,9 +219,10 @@ function localDate(now: Date): string {
 }
 
 /**
- * Prints {@link NO_KEYCHAIN_WARNING} on stderr: always at login, otherwise
- * once per day of use (the day of the last warning is kept beside the
- * credentials file).
+ * Prints {@link NO_KEYCHAIN_WARNING} on stderr: always at login (`poli login`
+ * prints it once its spinner is done, {@link warnNoKeychainAtLogin}),
+ * otherwise once per day of use (the day of the last warning is kept beside
+ * the credentials file).
  */
 async function warnNoKeychain(homeDir: string | undefined, always: boolean): Promise<void> {
 	const today = localDate(new Date());
@@ -210,6 +237,11 @@ async function warnNoKeychain(homeDir: string | undefined, always: boolean): Pro
 	await writePrivateFile(NO_KEYCHAIN_WARNING_FILENAME, `${today}\n`, homeDir).catch(() => {});
 }
 
+/** The warning of a login whose token went to the file ({@link saveSession} gave `file`). */
+export function warnNoKeychainAtLogin(homeDir?: string): Promise<void> {
+	return warnNoKeychain(homeDir, true);
+}
+
 export interface SaveSessionInput {
 	origin: string;
 	apiUrl?: string;
@@ -220,7 +252,8 @@ export interface SaveSessionInput {
 /**
  * Stores a new login (cli-spec §2, `poli login` step 5): the token in the
  * keychain entry of `origin` and a version 2 file without it, or, with no
- * keychain, the token in the file with the warning. A login to another
+ * keychain, the token in the file (`file` is returned: the caller prints
+ * {@link warnNoKeychainAtLogin}). A login to another
  * origin deletes the previous origin's entry, once the new one is stored.
  */
 export async function saveSession(input: SaveSessionInput, homeDir?: string): Promise<TokenStore> {
@@ -238,7 +271,6 @@ export async function saveSession(input: SaveSessionInput, homeDir?: string): Pr
 		},
 		homeDir
 	);
-	if (!inKeychain) await warnNoKeychain(homeDir, true);
 	if (previous && previous.origin !== input.origin) {
 		try {
 			await osKeychain.delete(previous.origin);
@@ -275,6 +307,11 @@ async function resolveSessionToken(
 	homeDir: string | undefined
 ): Promise<string | null> {
 	if (credentials.tokenStore === 'keychain') {
+		// A token the file should not hold: the rewrite drops it. One that
+		// fails leaves the file as it was, for the next run to retry.
+		if (credentials.staleSession) {
+			await writeKeychainFile(credentials, homeDir).catch(() => {});
+		}
 		try {
 			return await osKeychain.get(credentials.origin);
 		} catch (error) {
@@ -286,20 +323,28 @@ async function resolveSessionToken(
 	const token = credentials.session;
 	if (!token) return null;
 	if (await storeInKeychain(credentials.origin, token)) {
-		await writeCredentialsFile(
-			{
-				version: 2,
-				origin: credentials.origin,
-				...(credentials.apiUrl !== undefined ? { apiUrl: credentials.apiUrl } : {}),
-				email: credentials.email,
-				tokenStore: 'keychain',
-			},
-			homeDir
-		);
+		// The token is in the keychain and in the file. A rewrite that fails
+		// leaves the file whole (an atomic write): the token is used from it,
+		// and the next run moves it again.
+		await writeKeychainFile(credentials, homeDir).catch(() => {});
 	} else {
 		await warnNoKeychain(homeDir, false);
 	}
 	return token;
+}
+
+/** Rewrites the file as version 2 with the token in the keychain: no `session`. */
+function writeKeychainFile(credentials: StoredCredentials, homeDir: string | undefined) {
+	return writeCredentialsFile(
+		{
+			version: 2,
+			origin: credentials.origin,
+			...(credentials.apiUrl !== undefined ? { apiUrl: credentials.apiUrl } : {}),
+			email: credentials.email,
+			tokenStore: 'keychain',
+		},
+		homeDir
+	);
 }
 
 export class SessionOriginError extends Error {
@@ -316,17 +361,27 @@ export function assertSessionOrigin(credentials: StoredCredentials, origin = api
 }
 
 /**
- * The session of `credentials` for the API this run talks to: refused for
- * another origin before the token is read; throws when none is left.
+ * The session of `credentials` for the API this run talks to, `null` when
+ * none is stored (no file, no token, or a keychain entry that is gone).
+ * Refused for another origin before the token is read.
  */
+export async function storedSessionToken(
+	credentials: StoredCredentials | null,
+	homeDir?: string,
+	origin = apiOrigin()
+): Promise<string | null> {
+	if (!fileNamesSession(credentials)) return null;
+	assertSessionOrigin(credentials, origin);
+	return resolveSessionToken(credentials, homeDir);
+}
+
+/** {@link storedSessionToken}, which throws when no session is stored. */
 export async function sessionFor(
 	credentials: StoredCredentials,
 	homeDir?: string,
 	origin = apiOrigin()
 ): Promise<string> {
-	if (!hasStoredSession(credentials)) throw new Error(NOT_LOGGED_IN);
-	assertSessionOrigin(credentials, origin);
-	const token = await resolveSessionToken(credentials, homeDir);
+	const token = await storedSessionToken(credentials, homeDir, origin);
 	if (token === null) throw new Error(NOT_LOGGED_IN);
 	return token;
 }
@@ -369,28 +424,49 @@ export async function forgetSession(
 }
 
 export interface ClearedCredentials {
+	/** The origin whose session was cleared: the file's, or this run's for a file it cannot read. */
+	origin?: string;
 	/** The stored token, when it could be read, for the revoke. */
 	session?: string;
+	/**
+	 * Set when the file says the token is in the keychain but the keychain
+	 * would not give it: the session could not be revoked.
+	 */
+	keychainReadError?: string;
 	/** Set when the keychain entry could not be read or deleted and may still be there. */
 	keychainError?: string;
 	/** Set when the credentials file could not be deleted and is still on disk. */
 	fileError?: string;
 }
 
+async function fileExists(path: string): Promise<boolean> {
+	return stat(path).then(
+		() => true,
+		() => false
+	);
+}
+
 /**
  * `poli logout`: deletes the keychain entry of the stored origin and the
  * credentials file, and gives back the token they held so it can be revoked.
+ * A file this CLI cannot read (damaged, or of a later version) names no
+ * origin: the entry of `fallbackOrigin`, the API this run talks to, is
+ * cleared instead.
  */
 export async function clearCredentials(
 	credentials: StoredCredentials | null,
-	homeDir?: string
+	homeDir?: string,
+	fallbackOrigin: () => string = apiOrigin
 ): Promise<ClearedCredentials> {
 	const result: ClearedCredentials = {};
 	if (credentials?.session) result.session = credentials.session;
+	const origin =
+		credentials?.origin ??
+		((await fileExists(getCredentialsPath(homeDir))) ? fallbackOrigin() : undefined);
 	// The origin's entry is looked up whatever `tokenStore` says: the editor
 	// may have moved the token there since the file was read.
-	if (credentials) {
-		const origin = credentials.origin;
+	if (origin !== undefined) {
+		result.origin = origin;
 		let stored: string | null = null;
 		let readError: string | undefined;
 		try {
@@ -399,9 +475,13 @@ export async function clearCredentials(
 			readError = errorMessage(error);
 		}
 		if (stored !== null) result.session ??= stored;
+		const inKeychain = credentials?.tokenStore === 'keychain';
+		if (readError !== undefined && inKeychain && result.session === undefined) {
+			result.keychainReadError = readError;
+		}
 		// The entry is deleted when it was found, and also when the file says
 		// it is there but the store would not read it (it may still delete it).
-		if (stored !== null || (readError !== undefined && credentials.tokenStore === 'keychain')) {
+		if (stored !== null || (readError !== undefined && inKeychain)) {
 			try {
 				await osKeychain.delete(origin);
 			} catch (error) {

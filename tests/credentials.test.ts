@@ -11,6 +11,8 @@ import {
 	hasStoredSession,
 	KeychainReadError,
 	NO_KEYCHAIN_WARNING,
+	storedSessionToken,
+	warnNoKeychainAtLogin,
 } from '../src/credentials.js';
 import {
 	CREDENTIALS_DIR,
@@ -18,7 +20,13 @@ import {
 	NO_KEYCHAIN_WARNING_FILENAME,
 } from '../src/constants.js';
 import { ExitCode } from '../src/exit-codes.js';
-import { KEYCHAIN_SERVICE } from '../src/keychain.js';
+import {
+	KEYCHAIN_SERVICE,
+	KEYCHAIN_TIMEOUT_MS,
+	KeychainTimeoutError,
+	keychainUnresponsive,
+	osKeychain,
+} from '../src/keychain.js';
 import { fakeKeyring } from './helpers/fake-keyring.js';
 import { readOnlyDirBlocksUnlink } from './helpers/dir-permissions.js';
 
@@ -39,6 +47,11 @@ describe('credentials', () => {
 		});
 	};
 	const warnings = () => errors.filter((line) => line === NO_KEYCHAIN_WARNING);
+	/** Lets the hanging keychain call that is under way run out of time. */
+	const giveUpHangingCall = async () => {
+		await vi.waitFor(() => expect(fakeKeyring.hanging).toBeGreaterThan(0));
+		await vi.advanceTimersByTimeAsync(KEYCHAIN_TIMEOUT_MS);
+	};
 
 	/** A file written by a CLI before the keychain (version 1). */
 	const V1_FILE = {
@@ -80,7 +93,7 @@ describe('credentials', () => {
 			expect(errors).toEqual([]);
 		});
 
-		it('keeps the token in the file with tokenStore "file" and warns when the keychain is refused', async () => {
+		it('keeps the token in the file with tokenStore "file" when the keychain is refused, leaving the warning to the login command', async () => {
 			fakeKeyring.available = false;
 
 			expect(await saveSession(LOGIN, fakeHome)).toBe('file');
@@ -92,7 +105,8 @@ describe('credentials', () => {
 				tokenStore: 'file',
 				session: 'test-session-token',
 			});
-			expect(warnings()).toHaveLength(1);
+			// `poli login` prints it once its spinner is done.
+			expect(errors).toEqual([]);
 		});
 
 		it('keeps the token in the file when the keychain gives back another value', async () => {
@@ -100,13 +114,22 @@ describe('credentials', () => {
 
 			expect(await saveSession(LOGIN, fakeHome)).toBe('file');
 			expect((await readFileJson()).session).toBe('test-session-token');
-			expect(warnings()).toHaveLength(1);
+		});
+
+		it('falls back to the file when the keychain does not answer in time', async () => {
+			vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+			fakeKeyring.hang = true;
+
+			const saved = saveSession(LOGIN, fakeHome);
+			await giveUpHangingCall();
+
+			expect(await saved).toBe('file');
+			expect((await readFileJson()).session).toBe('test-session-token');
 		});
 
 		it('warns at every login, even one made the same day as the last warning', async () => {
-			fakeKeyring.available = false;
-			await saveSession(LOGIN, fakeHome);
-			await saveSession(LOGIN, fakeHome);
+			await warnNoKeychainAtLogin(fakeHome);
+			await warnNoKeychainAtLogin(fakeHome);
 			expect(warnings()).toHaveLength(2);
 		});
 
@@ -151,6 +174,74 @@ describe('credentials', () => {
 				expect((await stat(dir)).mode & 0o777).toBe(0o700);
 				expect((await stat(credentialsPath())).mode & 0o777).toBe(0o600);
 			});
+		});
+	});
+
+	describe('a keychain that does not answer (a locked store waiting on an unlock prompt)', () => {
+		beforeEach(() => {
+			vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+		});
+
+		it('gives up a call after the timeout, aborting the signal it gave the library', async () => {
+			fakeKeyring.hang = true;
+			const read = osKeychain.get(ORIGIN).catch((e: unknown) => e);
+			await giveUpHangingCall();
+
+			const error = await read;
+			expect(error).toBeInstanceOf(KeychainTimeoutError);
+			expect((error as Error).message).toMatch(/did not answer within 5 s/);
+			expect(fakeKeyring.signals).toHaveLength(1);
+			expect(fakeKeyring.signals[0]?.aborted).toBe(true);
+			expect(keychainUnresponsive()).toBe(true);
+		});
+
+		it('refuses every later call at once, without opening the store again', async () => {
+			fakeKeyring.hang = true;
+			const read = osKeychain.get(ORIGIN).catch(() => undefined);
+			await giveUpHangingCall();
+			await read;
+			fakeKeyring.hang = false;
+			fakeKeyring.created = [];
+
+			await expect(osKeychain.set(ORIGIN, 't')).rejects.toBeInstanceOf(KeychainTimeoutError);
+			await expect(osKeychain.delete(ORIGIN)).rejects.toBeInstanceOf(KeychainTimeoutError);
+			expect(fakeKeyring.created).toEqual([]);
+		});
+
+		it('passes a signal that stays unaborted to a call that answers in time', async () => {
+			await osKeychain.set(ORIGIN, 't');
+			expect(await osKeychain.get(ORIGIN)).toBe('t');
+			expect(fakeKeyring.signals).toHaveLength(2);
+			expect(fakeKeyring.signals.every((signal) => signal && !signal.aborted)).toBe(true);
+			expect(keychainUnresponsive()).toBe(false);
+		});
+
+		it('reports a session it cannot read in time like a locked keychain: exit 4', async () => {
+			await saveSession(LOGIN, fakeHome);
+			fakeKeyring.hang = true;
+
+			const read = getSessionToken(fakeHome, ORIGIN).catch((e: unknown) => e);
+			await giveUpHangingCall();
+
+			const error = await read;
+			expect(error).toBeInstanceOf(KeychainReadError);
+			expect(error).toMatchObject({ exitCode: ExitCode.NOT_AUTHENTICATED });
+			expect((error as Error).message).toMatch(
+				/OS keychain \(the OS keychain did not answer/
+			);
+		});
+
+		it('leaves a token kept in the file where it is when the keychain does not answer the move', async () => {
+			await writeFileJson(V1_FILE);
+			const before = await readFile(credentialsPath(), 'utf-8');
+			fakeKeyring.hang = true;
+
+			const read = getSessionToken(fakeHome, DEVELOP);
+			await giveUpHangingCall();
+
+			expect(await read).toBe('v1-token');
+			expect(await readFile(credentialsPath(), 'utf-8')).toBe(before);
+			expect(warnings()).toHaveLength(1);
 		});
 	});
 
@@ -209,13 +300,44 @@ describe('credentials', () => {
 		it('never reads the keychain', async () => {
 			await saveSession(LOGIN, fakeHome);
 			fakeKeyring.available = false;
+			fakeKeyring.created = [];
 			const credentials = await readCredentials(fakeHome);
 			expect(credentials).toEqual({
 				origin: ORIGIN,
 				email: 'xavier@test.com',
 				tokenStore: 'keychain',
 			});
-			expect(hasStoredSession(credentials)).toBe(true);
+			expect(fakeKeyring.created).toEqual([]);
+		});
+	});
+
+	describe('hasStoredSession', () => {
+		it('is true for a keychain entry and for a token kept in the file', async () => {
+			await saveSession(LOGIN, fakeHome);
+			expect(await hasStoredSession(await readCredentials(fakeHome))).toBe(true);
+
+			fakeKeyring.available = false;
+			await saveSession(LOGIN, fakeHome);
+			expect(await hasStoredSession(await readCredentials(fakeHome))).toBe(true);
+		});
+
+		it('is false without a file', async () => {
+			expect(await hasStoredSession(null)).toBe(false);
+		});
+
+		it('is false when the keychain entry the file names is gone (a logout from the editor, an ended session)', async () => {
+			await saveSession(LOGIN, fakeHome);
+			await forgetSession(ORIGIN, 'test-session-token', fakeHome);
+			expect(await hasStoredSession(await readCredentials(fakeHome))).toBe(false);
+			expect(
+				await storedSessionToken(await readCredentials(fakeHome), fakeHome, ORIGIN)
+			).toBe(null);
+		});
+
+		it('is true when the keychain cannot be read: the file says the entry is there', async () => {
+			await saveSession(LOGIN, fakeHome);
+			fakeKeyring.available = false;
+			expect(await hasStoredSession(await readCredentials(fakeHome))).toBe(true);
 		});
 	});
 
@@ -249,6 +371,7 @@ describe('credentials', () => {
 			vi.useFakeTimers({ toFake: ['Date'] });
 			vi.setSystemTime(new Date(2026, 11, 9, 10));
 			await saveSession(LOGIN, fakeHome);
+			await warnNoKeychainAtLogin(fakeHome);
 			errors.length = 0;
 
 			expect(await getSessionToken(fakeHome, ORIGIN)).toBe('test-session-token');
@@ -329,6 +452,32 @@ describe('credentials', () => {
 			});
 		});
 
+		it('drops a token left in a file that keeps it in the keychain, and reads the keychain', async () => {
+			await saveSession({ ...LOGIN, apiUrl: ORIGIN }, fakeHome);
+			await writeFileJson({ ...(await readFileJson()), session: 'stale-token' });
+
+			expect(await getSessionToken(fakeHome, ORIGIN)).toBe('test-session-token');
+
+			expect(await readFileJson()).toEqual({
+				version: 2,
+				origin: ORIGIN,
+				apiUrl: ORIGIN,
+				email: 'xavier@test.com',
+				tokenStore: 'keychain',
+			});
+		});
+
+		it('drops a token left in a keychain file even when the keychain cannot be read', async () => {
+			await saveSession(LOGIN, fakeHome);
+			await writeFileJson({ ...(await readFileJson()), session: 'stale-token' });
+			fakeKeyring.available = false;
+
+			await expect(getSessionToken(fakeHome, ORIGIN)).rejects.toBeInstanceOf(
+				KeychainReadError
+			);
+			expect((await readFileJson()).session).toBeUndefined();
+		});
+
 		it('refuses the session of another origin before reading or moving it', async () => {
 			await writeFileJson(V1_FILE);
 			await expect(getSessionToken(fakeHome, ORIGIN)).rejects.toMatchObject({
@@ -367,7 +516,7 @@ describe('credentials', () => {
 				email: 'xavier@test.com',
 				tokenStore: 'file',
 			});
-			expect(hasStoredSession(await readCredentials(fakeHome))).toBe(false);
+			expect(await hasStoredSession(await readCredentials(fakeHome))).toBe(false);
 		});
 
 		it('keeps a newer session than the one the API refused', async () => {
@@ -388,7 +537,7 @@ describe('credentials', () => {
 			await saveSession(LOGIN, fakeHome);
 			const cleared = await clearCredentials(await readCredentials(fakeHome), fakeHome);
 
-			expect(cleared).toEqual({ session: 'test-session-token' });
+			expect(cleared).toEqual({ origin: ORIGIN, session: 'test-session-token' });
 			expect(fakeKeyring.get(KEYCHAIN_SERVICE, ORIGIN)).toBeUndefined();
 			expect(await readCredentials(fakeHome)).toBeNull();
 		});
@@ -397,7 +546,7 @@ describe('credentials', () => {
 			fakeKeyring.available = false;
 			await saveSession(LOGIN, fakeHome);
 			const cleared = await clearCredentials(await readCredentials(fakeHome), fakeHome);
-			expect(cleared).toEqual({ session: 'test-session-token' });
+			expect(cleared).toEqual({ origin: ORIGIN, session: 'test-session-token' });
 			expect(await readCredentials(fakeHome)).toBeNull();
 		});
 

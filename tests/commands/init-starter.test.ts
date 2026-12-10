@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { describeUnlinked, executeInitStarter } from '../../src/commands/init.js';
 import { createProgram } from '../../src/program.js';
 import { seedSession } from '../helpers/session.js';
+import { fakeKeyring } from '../helpers/fake-keyring.js';
 import { isLinkConfirmed } from '../../src/cloud-link.js';
 import { readBases, writeBases } from '../../src/draft-bases.js';
 import { MANIFEST_FILENAME } from '../../src/constants.js';
@@ -194,7 +195,12 @@ describe('poli init --starter', () => {
 		await mkdir(dir);
 		// What an earlier clone or link of this folder left: bases of other files.
 		const hash = 'c'.repeat(64);
-		await writeBases(dir, projectId, { 'tailwind.css': { server: hash, local: hash } }, fakeHome);
+		await writeBases(
+			dir,
+			projectId,
+			{ 'tailwind.css': { server: hash, local: hash } },
+			fakeHome
+		);
 
 		const result = await executeInitStarter('getting-started', undefined, {
 			cwd: tempDir,
@@ -257,6 +263,21 @@ describe('poli init --starter', () => {
 		const manifest = await readWrittenManifest(result.projectDir);
 		expect(manifest.cloud).toBeUndefined();
 		expect(manifest.project.version).toBeUndefined();
+		expect(calls).toEqual([]);
+	});
+
+	it('writes the starter unlinked when the keychain entry the file names is gone (a logout from the editor)', async () => {
+		await login();
+		fakeKeyring.entries.clear();
+		const calls: string[] = [];
+		const result = await executeInitStarter('getting-started', undefined, {
+			cwd: tempDir,
+			homeDir: fakeHome,
+			fetcher: makeFetcher([]),
+			apiClient: makeClient([], undefined, calls),
+		});
+
+		expect(result.link).toEqual({ status: 'unlinked', reason: 'not-logged-in' });
 		expect(calls).toEqual([]);
 	});
 
