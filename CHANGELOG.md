@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-10
+
 ### Added
 - **`poli login` names itself to the approval page**: the device request sends `X-Poli-Client: cli`, so the page shows that the CLI asks, instead of an unknown application. (poli-page/poli-page#1806)
 - **A session the API ended gets a clear message and exit `4`.** A `401` to a call made with the `poli login` session (`SESSION_EXPIRED`, `UNAUTHORIZED`, or `MISSING_API_KEY` on `/v1/*`) deletes the stored token, keeps the API origin, URL and email, and prints `Your session has ended (expired or revoked). Run \`poli login\`.` A `401` to a call made with `POLI_PAGE_API_KEY` keeps the key errors and leaves the stored session alone. A `403 DEVICE_SESSION_NOT_ALLOWED` prints `This action needs the dashboard: <dashboardUrl>` and exits `4`. (poli-page/poli-page#1806)
@@ -551,7 +553,8 @@ auth improvements.
 - `poli versions list` / `poli versions download` — manage published versions.
 - `poli thumbnail` — generate page thumbnail images via the cloud API.
 
-[Unreleased]: https://github.com/poli-page/cli/compare/v0.15.0...HEAD
+[Unreleased]: https://github.com/poli-page/cli/compare/v0.16.0...HEAD
+[0.16.0]: https://github.com/poli-page/cli/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/poli-page/cli/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/poli-page/cli/compare/v0.13.1...v0.14.0
 [0.13.1]: https://github.com/poli-page/cli/compare/v0.13.0...v0.13.1
