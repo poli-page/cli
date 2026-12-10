@@ -33,6 +33,8 @@ import {
 	ApiError,
 	NotAMemberError,
 	OrgCancelledError,
+	OrgDeletionScheduledError,
+	AccountDeletionScheduledError,
 	OrgPaymentGraceError,
 	OrgPurgedError,
 	OrgMigratingError,
@@ -70,13 +72,16 @@ export function errorToExitCode(err: unknown): ExitCodeValue {
 
 	if (err instanceof Error) {
 		// Auth-domain typed errors map to "not authorised" (insufficient role,
-		// org in payment grace/cancelled/purged, protected environment).
+		// org in payment grace/cancelled/purged or scheduled for deletion, account
+		// scheduled for deletion, protected environment).
 		if (
 			err instanceof InsufficientRoleError ||
 			err instanceof EnvironmentProtectedError ||
 			err instanceof NotAMemberError ||
 			err instanceof OrgPaymentGraceError ||
 			err instanceof OrgCancelledError ||
+			err instanceof OrgDeletionScheduledError ||
+			err instanceof AccountDeletionScheduledError ||
 			err instanceof OrgPurgedError ||
 			err instanceof ThumbnailsNotAvailableError ||
 			err instanceof ProjectOutOfScopeError ||

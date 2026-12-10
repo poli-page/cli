@@ -43,6 +43,7 @@ describe('resolveAuth', () => {
 				session: 'session-token-abc',
 				authorization: 'Bearer session-token-abc',
 				orgIdHeader: 'org-123',
+				email: 'xavier@test.com',
 			});
 		});
 

@@ -203,6 +203,49 @@ function httpUrl(value: unknown): string | null {
 	}
 }
 
+// Deletion errors (cli-spec §1.2; api-spec §15bis.12). The API sends `403` on
+// a session call and `401` on an API key, so these classes keep the status of
+// the answer. Like the API key errors, the message is always the spec's
+// actionable text; the server's detail is dropped.
+export const DELETION_MESSAGES = {
+	ORGANIZATION_DELETION_SCHEDULED:
+		'This organization is scheduled for deletion: until then it is read-only, and its API keys are refused. An owner can cancel the deletion in the dashboard (organization settings).',
+	ACCOUNT_DELETION_SCHEDULED:
+		'Your account is scheduled for deletion: until then, Poli Page refuses your session and your personal API keys. Sign in to the dashboard to cancel the deletion.',
+} as const;
+
+/**
+ * `ORGANIZATION_DELETION_SCHEDULED`: `403` on a session write, `401` on every
+ * API key of the org. Neither ends the session nor means the key is invalid. Exits 5.
+ */
+export class OrgDeletionScheduledError extends ApiError {
+	constructor(_message?: string, retryAfter?: number, body?: unknown, httpStatus = 403) {
+		super(
+			'ORGANIZATION_DELETION_SCHEDULED',
+			httpStatus,
+			DELETION_MESSAGES.ORGANIZATION_DELETION_SCHEDULED,
+			retryAfter,
+			body
+		);
+	}
+}
+
+/**
+ * `ACCOUNT_DELETION_SCHEDULED`: `403` on a session call, `401` on the user's
+ * personal API keys. Exits 5.
+ */
+export class AccountDeletionScheduledError extends ApiError {
+	constructor(_message?: string, retryAfter?: number, body?: unknown, httpStatus = 403) {
+		super(
+			'ACCOUNT_DELETION_SCHEDULED',
+			httpStatus,
+			DELETION_MESSAGES.ACCOUNT_DELETION_SCHEDULED,
+			retryAfter,
+			body
+		);
+	}
+}
+
 /** A project role, lowest first (project access design: viewer < developer < maintainer). */
 export type ProjectRole = 'viewer' | 'developer' | 'maintainer';
 export type ProjectAccess = 'open' | 'restricted';
@@ -305,13 +348,24 @@ function unexpectedAnswer(what: string): ApiError {
 // No class for PUBLISH_IN_PROGRESS: the API sends it as 409 on a publish and
 // 503 on a render, and a registry class carries one fixed status.
 
-type TypedErrorCtor = new (message: string, retryAfter?: number, body?: unknown) => ApiError;
+/**
+ * A typed error class. `httpStatus` is the answer's status, for the classes
+ * whose code the API sends with more than one; the others carry a fixed one.
+ */
+type TypedErrorCtor = new (
+	message: string,
+	retryAfter?: number,
+	body?: unknown,
+	httpStatus?: number
+) => ApiError;
 
 const TYPED_ERROR_REGISTRY: Record<string, TypedErrorCtor> = {
 	QUOTA_EXCEEDED: QuotaExceededError,
 	OVERAGE_CAP_EXCEEDED: OverageCapError,
 	ORGANIZATION_PAYMENT_GRACE: OrgPaymentGraceError,
 	ORGANIZATION_CANCELLED: OrgCancelledError,
+	ORGANIZATION_DELETION_SCHEDULED: OrgDeletionScheduledError,
+	ACCOUNT_DELETION_SCHEDULED: AccountDeletionScheduledError,
 	ORGANIZATION_PURGED: OrgPurgedError,
 	ORGANIZATION_MIGRATING: OrgMigratingError,
 	MISSING_ORG_CONTEXT: MissingOrgContextError,
@@ -1146,7 +1200,7 @@ async function buildApiError(response: Response): Promise<ApiError> {
 
 	const typed = code ? TYPED_ERROR_REGISTRY[code] : undefined;
 	if (typed) {
-		const error = new typed(message, retryAfter, body);
+		const error = new typed(message, retryAfter, body, response.status);
 		error.body = body;
 		return error;
 	}

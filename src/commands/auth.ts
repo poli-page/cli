@@ -11,6 +11,7 @@ import { readCloudLink } from '../manifest.js';
 import { ProjectNotLinkedError, resolveAuth } from '../auth.js';
 import {
 	createApiClient,
+	NotAMemberError,
 	SessionEndedError,
 	type ApiClient,
 	type MeResponse,
@@ -22,7 +23,7 @@ import {
 	getLoginApiUrl,
 } from '../api-origin.js';
 import { errorToExitCode, ExitCode, UsageError } from '../exit-codes.js';
-import { shouldEmitJson } from '../output.js';
+import { oneLine, shouldEmitJson } from '../output.js';
 import { startSpinner } from '../spinner.js';
 
 export interface DeviceLoginOptions {
@@ -259,12 +260,18 @@ export type WhoamiResult =
 			/** Only the email: the credentials file keeps no other identity (cli-spec §2). */
 			user: { email: string };
 			orgs: Array<{ id: string; slug: string; name: string }>;
+			/**
+			 * Set when the folder is linked to an organization the session's
+			 * user is not a member of (`403 NOT_A_MEMBER` on `GET /v1/me`).
+			 */
+			linkedOrg?: { slug: string; accessible: false };
 	  };
 
 export async function executeWhoami(options: WhoamiOptions = {}): Promise<WhoamiResult> {
 	const cwd = options.cwd ?? process.cwd();
 
-	const manifestOrgId = (await readCloudLink(cwd))?.orgId;
+	const cloudLink = await readCloudLink(cwd);
+	const manifestOrgId = cloudLink?.orgId;
 
 	const client = options.apiClient ?? createApiClient();
 
@@ -275,21 +282,33 @@ export async function executeWhoami(options: WhoamiOptions = {}): Promise<Whoami
 		// Session is present but no linked project — fall back to listing the
 		// orgs the session can see. Identity check should work from anywhere.
 		if (err instanceof ProjectNotLinkedError) {
-			let orgs: Array<{ id: string; slug: string; name: string }>;
-			try {
-				orgs = await client.getOrganizations(err.session);
-			} catch (error) {
-				// The API ended the session: its own message and exit code.
-				if (error instanceof SessionEndedError) throw error;
-				// network / API issue — the session is not usable now.
-				throw new Error('Not logged in. Run `poli login` or set POLI_PAGE_API_KEY.');
-			}
-			return { mode: 'session-no-org', user: { email: err.email }, orgs };
+			return {
+				mode: 'session-no-org',
+				user: { email: err.email },
+				// A session the API ended throws SessionEndedError (exit 4); any
+				// other failure keeps its own message and exit code.
+				orgs: await client.getOrganizations(err.session),
+			};
 		}
 		throw err;
 	}
 
-	const payload = await client.getMe(auth.authorization, auth.orgIdHeader);
+	let payload: MeResponse;
+	try {
+		payload = await client.getMe(auth.authorization, auth.orgIdHeader);
+	} catch (error) {
+		// The folder is linked to an org the session's user is not a member
+		// of: still say who is signed in, and which org the link names. Only
+		// a session sends the link's org (an API key carries its own).
+		if (auth.mode !== 'session' || !(error instanceof NotAMemberError)) throw error;
+		return {
+			mode: 'session-no-org',
+			user: { email: auth.email },
+			orgs: await client.getOrganizations(auth.session),
+			// Required by the manifest schema whenever `cloud` (so the org id) is there.
+			linkedOrg: { slug: cloudLink?.orgSlug ?? '(unknown)', accessible: false },
+		};
+	}
 	if (auth.mode === 'api-key') {
 		return { mode: auth.mode, payload, sessionIgnored: auth.sessionIgnored === true };
 	}
@@ -393,11 +412,17 @@ export function registerAuthCommands(program: Command) {
 					if (result.mode === 'session-no-org') {
 						console.log(
 							JSON.stringify(
-								{ mode: result.mode, user: result.user, orgs: result.orgs },
+								{
+									mode: result.mode,
+									user: result.user,
+									orgs: result.orgs,
+									...(result.linkedOrg ? { linkedOrg: result.linkedOrg } : {}),
+								},
 								null,
 								2
 							)
 						);
+						if (result.linkedOrg) process.exitCode = ExitCode.NOT_AUTHORIZED;
 					} else {
 						console.log(JSON.stringify(result.payload, null, 2));
 					}
@@ -406,12 +431,14 @@ export function registerAuthCommands(program: Command) {
 
 				const role =
 					result.mode !== 'session-no-org' && result.payload.auth.role
-						? `, role=${result.payload.auth.role}`
+						? `, role=${oneLine(result.payload.auth.role)}`
 						: '';
 				if (result.mode === 'session') {
 					const email = result.payload.user?.email ?? '(unknown)';
 					const orgSlug = result.payload.org?.slug ?? '(no org)';
-					console.log(`${chalk.bold(email)} @ ${chalk.cyan(orgSlug)} (session${role})`);
+					console.log(
+						`${chalk.bold(oneLine(email))} @ ${chalk.cyan(oneLine(orgSlug))} (session${role})`
+					);
 				} else if (result.mode === 'session-no-org') {
 					const email = result.user.email;
 					const count = result.orgs.length;
@@ -419,10 +446,19 @@ export function registerAuthCommands(program: Command) {
 						count === 0
 							? '(no organizations)'
 							: count === 1
-								? result.orgs[0].slug
-								: `${count} organizations: ${result.orgs.map((o) => o.slug).join(', ')}`;
-					console.log(`${chalk.bold(email)} (session, ${chalk.cyan(orgList)})`);
-					if (count > 0) {
+								? oneLine(result.orgs[0].slug)
+								: `${count} organizations: ${result.orgs.map((o) => oneLine(o.slug)).join(', ')}`;
+					console.log(`${chalk.bold(oneLine(email))} (session, ${chalk.cyan(orgList)})`);
+					if (result.linkedOrg) {
+						// The identity is the answer; the link is the error (exit 5,
+						// as NOT_A_MEMBER from any command, cli-spec §1.2).
+						console.error(
+							chalk.red(
+								`This project is linked to ${oneLine(result.linkedOrg.slug)}, which ${oneLine(email)} is not a member of. Run \`poli unlink\`, then \`poli link\` to link it to one of your organizations, or \`poli login\` with another account.`
+							)
+						);
+						process.exitCode = ExitCode.NOT_AUTHORIZED;
+					} else if (count > 0) {
 						console.log(
 							chalk.dim(
 								'  Run `poli link` inside a project to bind it to an organization.'
@@ -434,7 +470,7 @@ export function registerAuthCommands(program: Command) {
 					const orgSlug = result.payload.org?.slug ?? '(no org)';
 					const env = result.payload.auth.environment ?? '(?)';
 					console.log(
-						`${chalk.bold(preview)} @ ${chalk.cyan(orgSlug)} (api-key, environment=${env}${role})`
+						`${chalk.bold(oneLine(preview))} @ ${chalk.cyan(oneLine(orgSlug))} (api-key, environment=${oneLine(env)}${role})`
 					);
 					if (result.sessionIgnored) {
 						console.log(
