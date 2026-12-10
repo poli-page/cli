@@ -11,7 +11,16 @@ import { writeManifest } from '../../src/manifest.js';
 import { createProgram } from '../../src/program.js';
 import { CREDENTIALS_DIR } from '../../src/constants.js';
 import { ExitCode, errorToExitCode } from '../../src/exit-codes.js';
-import { NotAMemberError, type ApiClient, type MeResponse } from '../../src/api-client.js';
+import {
+	AccountDeletionScheduledError,
+	DELETION_MESSAGES,
+	SESSION_MESSAGES,
+	NetworkError,
+	NotAMemberError,
+	SessionEndedError,
+	type ApiClient,
+	type MeResponse,
+} from '../../src/api-client.js';
 import { createFakeApiClient } from '../helpers/fake-api-client.js';
 import { testApiKey } from '../helpers/api-key.js';
 import { readOnlyDirBlocksUnlink } from '../helpers/dir-permissions.js';
@@ -1104,21 +1113,50 @@ describe('auth commands', () => {
 			).rejects.toThrow('Invalid poli-page.json — cloud.orgId: must be a UUID');
 		});
 
-		it('surfaces "Not logged in" if the session is rejected when listing orgs', async () => {
+		it('an ended session when listing orgs is SessionEndedError, not a generic error', async () => {
 			await setupSessionCreds();
+			const ended = new SessionEndedError('SESSION_EXPIRED');
 			const client = createMockApiClient({
 				getOrganizations: async () => {
-					throw new Error('API error (401): Unauthorized');
+					throw ended;
 				},
 			});
 
 			await expect(
-				executeWhoami({
-					cwd: projectDir,
-					homeDir: fakeHome,
-					apiClient: client,
-				})
-			).rejects.toThrow(/Not logged in/i);
+				executeWhoami({ cwd: projectDir, homeDir: fakeHome, apiClient: client })
+			).rejects.toBe(ended);
+		});
+
+		it('any other failure when listing orgs keeps its own error (not "Not logged in")', async () => {
+			await setupSessionCreds();
+			const failure = new NetworkError('Could not reach api.poli.page');
+			const client = createMockApiClient({
+				getOrganizations: async () => {
+					throw failure;
+				},
+			});
+
+			await expect(
+				executeWhoami({ cwd: projectDir, homeDir: fakeHome, apiClient: client })
+			).rejects.toBe(failure);
+		});
+
+		it('NOT_A_MEMBER, then a failure listing orgs: that failure, not "Not logged in"', async () => {
+			await setupSessionCreds();
+			await setupLinkedProject();
+			const failure = new AccountDeletionScheduledError();
+			const client = createMockApiClient({
+				getMe: async () => {
+					throw new NotAMemberError('Not a member of this organization');
+				},
+				getOrganizations: async () => {
+					throw failure;
+				},
+			});
+
+			await expect(
+				executeWhoami({ cwd: projectDir, homeDir: fakeHome, apiClient: client })
+			).rejects.toBe(failure);
 		});
 
 		it('NOT_A_MEMBER on the linked org: the session identity, its orgs and the linked slug', async () => {
@@ -1365,6 +1403,103 @@ describe('auth commands', () => {
 				expect(errors).toEqual([]);
 				expect(process.exitCode).toBe(ExitCode.NOT_AUTHORIZED);
 			});
+
+			function answerOrganizations(status: number, body: unknown) {
+				const notAMember = vi.mocked(fetch).getMockImplementation()!;
+				vi.mocked(fetch).mockImplementation(async (input, init) =>
+					String(input) === `${API_URL}/api/organizations`
+						? new Response(JSON.stringify(body), {
+								status,
+								headers: { 'Content-Type': 'application/json' },
+							})
+						: notAMember(input, init)
+				);
+			}
+
+			it('the session ended when listing orgs: the session-ended message, exit 4', async () => {
+				answerOrganizations(401, { error: 'SESSION_EXPIRED' });
+				await whoami();
+				expect(errors).toEqual([SESSION_MESSAGES.SESSION_ENDED]);
+				expect(logs).toEqual([]);
+				expect(process.exitCode).toBe(ExitCode.NOT_AUTHENTICATED);
+			});
+
+			it('403 ACCOUNT_DELETION_SCHEDULED when listing orgs: its own message and exit 5, not "Not logged in"', async () => {
+				answerOrganizations(403, { error: 'ACCOUNT_DELETION_SCHEDULED' });
+				await whoami();
+				expect(errors).toEqual([DELETION_MESSAGES.ACCOUNT_DELETION_SCHEDULED]);
+				expect(logs).toEqual([]);
+				expect(process.exitCode).toBe(ExitCode.NOT_AUTHORIZED);
+			});
+
+			it('an API error when listing orgs: its detail and exit 3, not "Not logged in"', async () => {
+				answerOrganizations(500, { error: 'INTERNAL_ERROR', detail: 'Database unavailable' });
+				await whoami();
+				expect(errors).toEqual(['Database unavailable']);
+				expect(logs).toEqual([]);
+				expect(process.exitCode).toBe(ExitCode.NETWORK_OR_API_ERROR);
+			});
+		});
+
+		it('an unlinked folder whose session ended when listing orgs: the session-ended message, exit 4', async () => {
+			await seedSession(
+				{
+					session: 'session-token',
+					user: { id: 'user_1', name: 'Xavier', email: 'xavier@test.com' },
+				},
+				fakeHome
+			);
+			vi.mocked(fetch).mockResolvedValue(
+				new Response(JSON.stringify({ error: 'UNAUTHORIZED' }), {
+					status: 401,
+					headers: { 'Content-Type': 'application/json' },
+				})
+			);
+			await whoami();
+			expect(errors).toEqual([SESSION_MESSAGES.SESSION_ENDED]);
+			expect(logs).toEqual([]);
+			expect(process.exitCode).toBe(ExitCode.NOT_AUTHENTICATED);
+		});
+
+		it('an unlinked folder, orgs unreachable: the network error and exit 3, not "Not logged in"', async () => {
+			await seedSession(
+				{
+					session: 'session-token',
+					user: { id: 'user_1', name: 'Xavier', email: 'xavier@test.com' },
+				},
+				fakeHome
+			);
+			vi.mocked(fetch).mockRejectedValue(
+				Object.assign(new TypeError('fetch failed'), {
+					cause: Object.assign(new Error('getaddrinfo ENOTFOUND api.poli.page'), {
+						code: 'ENOTFOUND',
+					}),
+				})
+			);
+			await whoami();
+			expect(errors.join('\n')).not.toMatch(/Not logged in/);
+			expect(logs).toEqual([]);
+			expect(process.exitCode).toBe(ExitCode.NETWORK_OR_API_ERROR);
+		});
+
+		it('prints server text on one line: a newline in the email or org slug cannot split it', async () => {
+			await seedSession(
+				{
+					session: 'session-token',
+					user: { id: 'user_1', name: 'Xavier', email: 'xavier@test.com' },
+				},
+				fakeHome
+			);
+			vi.mocked(fetch).mockResolvedValue(
+				new Response(
+					JSON.stringify([
+						{ id: '5c1e6f0a-7d2b-4e8c-9a31-2f4b6d8e0c17', slug: 'acme\nFAKE', name: 'Acme' },
+					]),
+					{ status: 200, headers: { 'Content-Type': 'application/json' } }
+				)
+			);
+			await whoami();
+			expect(logs[0]).toBe('xavier@test.com (session, acme FAKE)');
 		});
 
 		it.each([

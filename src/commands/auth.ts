@@ -267,21 +267,6 @@ export type WhoamiResult =
 			linkedOrg?: { slug: string; accessible: false };
 	  };
 
-/** The organizations the session can see, for `whoami` without a usable org. */
-async function sessionOrgs(
-	client: ApiClient,
-	session: string
-): Promise<Array<{ id: string; slug: string; name: string }>> {
-	try {
-		return await client.getOrganizations(session);
-	} catch (error) {
-		// The API ended the session: its own message and exit code.
-		if (error instanceof SessionEndedError) throw error;
-		// network / API issue — the session is not usable now.
-		throw new Error('Not logged in. Run `poli login` or set POLI_PAGE_API_KEY.');
-	}
-}
-
 export async function executeWhoami(options: WhoamiOptions = {}): Promise<WhoamiResult> {
 	const cwd = options.cwd ?? process.cwd();
 
@@ -300,7 +285,9 @@ export async function executeWhoami(options: WhoamiOptions = {}): Promise<Whoami
 			return {
 				mode: 'session-no-org',
 				user: { email: err.email },
-				orgs: await sessionOrgs(client, err.session),
+				// A session the API ended throws SessionEndedError (exit 4); any
+				// other failure keeps its own message and exit code.
+				orgs: await client.getOrganizations(err.session),
 			};
 		}
 		throw err;
@@ -317,7 +304,7 @@ export async function executeWhoami(options: WhoamiOptions = {}): Promise<Whoami
 		return {
 			mode: 'session-no-org',
 			user: { email: auth.email },
-			orgs: await sessionOrgs(client, auth.session),
+			orgs: await client.getOrganizations(auth.session),
 			// Required by the manifest schema whenever `cloud` (so the org id) is there.
 			linkedOrg: { slug: cloudLink?.orgSlug ?? '(unknown)', accessible: false },
 		};
@@ -444,12 +431,14 @@ export function registerAuthCommands(program: Command) {
 
 				const role =
 					result.mode !== 'session-no-org' && result.payload.auth.role
-						? `, role=${result.payload.auth.role}`
+						? `, role=${oneLine(result.payload.auth.role)}`
 						: '';
 				if (result.mode === 'session') {
 					const email = result.payload.user?.email ?? '(unknown)';
 					const orgSlug = result.payload.org?.slug ?? '(no org)';
-					console.log(`${chalk.bold(email)} @ ${chalk.cyan(orgSlug)} (session${role})`);
+					console.log(
+						`${chalk.bold(oneLine(email))} @ ${chalk.cyan(oneLine(orgSlug))} (session${role})`
+					);
 				} else if (result.mode === 'session-no-org') {
 					const email = result.user.email;
 					const count = result.orgs.length;
@@ -457,9 +446,9 @@ export function registerAuthCommands(program: Command) {
 						count === 0
 							? '(no organizations)'
 							: count === 1
-								? result.orgs[0].slug
-								: `${count} organizations: ${result.orgs.map((o) => o.slug).join(', ')}`;
-					console.log(`${chalk.bold(email)} (session, ${chalk.cyan(orgList)})`);
+								? oneLine(result.orgs[0].slug)
+								: `${count} organizations: ${result.orgs.map((o) => oneLine(o.slug)).join(', ')}`;
+					console.log(`${chalk.bold(oneLine(email))} (session, ${chalk.cyan(orgList)})`);
 					if (result.linkedOrg) {
 						// The identity is the answer; the link is the error (exit 5,
 						// as NOT_A_MEMBER from any command, cli-spec §1.2).
@@ -481,7 +470,7 @@ export function registerAuthCommands(program: Command) {
 					const orgSlug = result.payload.org?.slug ?? '(no org)';
 					const env = result.payload.auth.environment ?? '(?)';
 					console.log(
-						`${chalk.bold(preview)} @ ${chalk.cyan(orgSlug)} (api-key, environment=${env}${role})`
+						`${chalk.bold(oneLine(preview))} @ ${chalk.cyan(oneLine(orgSlug))} (api-key, environment=${oneLine(env)}${role})`
 					);
 					if (result.sessionIgnored) {
 						console.log(
