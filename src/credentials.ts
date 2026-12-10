@@ -131,20 +131,14 @@ function fileNamesSession(credentials: StoredCredentials | null): credentials is
 }
 
 /**
- * A session is stored: the file's `session`, or the keychain entry the file
- * names. A file whose entry is gone (deleted by a logout from the editor, or
- * after the API ended the session) is no session. A keychain that cannot be
- * read counts as one, since the file says it is there. Reads the keychain,
- * not the token's origin: use {@link storedSessionToken} for the token.
+ * The file names a session: its `session`, or a keychain entry. The keychain
+ * itself is not read, so a run with `POLI_PAGE_API_KEY` never touches it (no
+ * unlock prompt, no wait): the answer only feeds a hint. An entry deleted
+ * behind the file's back (a logout from the editor) still counts here; use
+ * {@link storedSessionToken} for the token.
  */
 export async function hasStoredSession(credentials: StoredCredentials | null): Promise<boolean> {
-	if (!fileNamesSession(credentials)) return false;
-	if (credentials.tokenStore !== 'keychain') return true;
-	try {
-		return (await osKeychain.get(credentials.origin)) !== null;
-	} catch {
-		return true;
-	}
+	return fileNamesSession(credentials);
 }
 
 async function writeCredentialsFile(file: CredentialsFileV2, homeDir?: string): Promise<void> {

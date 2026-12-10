@@ -325,10 +325,15 @@ describe('credentials', () => {
 			expect(await hasStoredSession(null)).toBe(false);
 		});
 
-		it('is false when the keychain entry the file names is gone (a logout from the editor, an ended session)', async () => {
+		it('reads the file only: an entry deleted behind it still counts, the token read says null', async () => {
 			await saveSession(LOGIN, fakeHome);
 			await forgetSession(ORIGIN, 'test-session-token', fakeHome);
-			expect(await hasStoredSession(await readCredentials(fakeHome))).toBe(false);
+			expect(await hasStoredSession(await readCredentials(fakeHome))).toBe(true);
+			// No keychain call: a hanging store would not answer.
+			fakeKeyring.hang = true;
+			expect(await hasStoredSession(await readCredentials(fakeHome))).toBe(true);
+			expect(fakeKeyring.hanging).toBe(0);
+			fakeKeyring.hang = false;
 			expect(
 				await storedSessionToken(await readCredentials(fakeHome), fakeHome, ORIGIN)
 			).toBe(null);

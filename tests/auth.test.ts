@@ -95,18 +95,15 @@ describe('resolveAuth', () => {
 			await expect(resolveAuth({ homeDir: fakeHome })).rejects.toThrow(/Not logged in/);
 		});
 
-		it('adds no session hint to POLI_PAGE_API_KEY', async () => {
+		it('keeps the session hint with POLI_PAGE_API_KEY, from the file alone (no keychain call)', async () => {
 			process.env.POLI_PAGE_API_KEY = testApiKey('sandbox');
 			expect(await resolveAuth({ manifestOrgId: 'org-123', homeDir: fakeHome })).toEqual({
 				mode: 'api-key',
 				authorization: `Bearer ${testApiKey('sandbox')}`,
 				environment: 'sandbox',
+				sessionIgnored: true,
 			});
-
-			process.env.POLI_PAGE_API_KEY = 'not_a_key';
-			await expect(resolveAuth({ homeDir: fakeHome })).rejects.not.toThrow(
-				SESSION_IGNORED_HINT
-			);
+			expect(fakeKeyring.hanging).toBe(0);
 		});
 	});
 
