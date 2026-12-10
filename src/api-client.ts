@@ -144,6 +144,65 @@ export class ProjectOutOfScopeError extends ApiError {
 	}
 }
 
+// Session errors (cli-spec §2, Session errors; api-spec §3.1.7, §3.1.8).
+export const SESSION_MESSAGES = {
+	SESSION_ENDED: 'Your session has ended (expired or revoked). Run `poli login`.',
+	DEVICE_SESSION_NOT_ALLOWED: (dashboardUrl: string | null): string =>
+		dashboardUrl
+			? `This action needs the dashboard: ${dashboardUrl}`
+			: 'This action needs the dashboard.',
+} as const;
+
+/**
+ * The API refused the `poli login` session it was sent: it expired, or was
+ * revoked (`401 SESSION_EXPIRED`, `UNAUTHORIZED`, or `MISSING_API_KEY` on
+ * `/v1/*`). The stored token is deleted before this is thrown. Exits 4.
+ */
+export class SessionEndedError extends ApiError {
+	readonly exitCode = 4;
+
+	constructor(code: string, retryAfter?: number, body?: unknown) {
+		super(code, 401, SESSION_MESSAGES.SESSION_ENDED, retryAfter, body);
+	}
+}
+
+/**
+ * `403 DEVICE_SESSION_NOT_ALLOWED`: a device session (the CLI's) cannot use
+ * this route; the user goes to the dashboard. Exits 4.
+ */
+export class DeviceSessionNotAllowedError extends ApiError {
+	readonly exitCode = 4;
+	/** The body's `dashboardUrl`, kept only when it is an http(s) URL (the body is untrusted). */
+	readonly dashboardUrl: string | null;
+
+	constructor(_message?: string, retryAfter?: number, body?: unknown) {
+		const dashboardUrl = httpUrl((body as { dashboardUrl?: unknown } | null | undefined)?.dashboardUrl);
+		super(
+			'DEVICE_SESSION_NOT_ALLOWED',
+			403,
+			SESSION_MESSAGES.DEVICE_SESSION_NOT_ALLOWED(dashboardUrl),
+			retryAfter,
+			body
+		);
+		this.dashboardUrl = dashboardUrl;
+	}
+}
+
+/**
+ * `value` as given, when it is an http(s) URL, else `null`. It is printed as
+ * the server wrote it (no slash added), so one with a control character (a
+ * terminal escape), a format character (a bidi override) or a space is refused: the URL parser would hide those.
+ */
+function httpUrl(value: unknown): string | null {
+	if (typeof value !== 'string' || /[\s\p{Cc}\p{Cf}]/u.test(value)) return null;
+	try {
+		const url = new URL(value);
+		return url.protocol === 'https:' || url.protocol === 'http:' ? value : null;
+	} catch {
+		return null;
+	}
+}
+
 /** A project role, lowest first (project access design: viewer < developer < maintainer). */
 export type ProjectRole = 'viewer' | 'developer' | 'maintainer';
 export type ProjectAccess = 'open' | 'restricted';
@@ -273,6 +332,7 @@ const TYPED_ERROR_REGISTRY: Record<string, TypedErrorCtor> = {
 	PROJECT_NOT_FOUND: ProjectNotFoundError,
 	PROJECT_ROLE_REQUIRED: ProjectRoleRequiredError,
 	PROJECT_ACCESS_REQUIRES_PRO: ProjectAccessRequiresProError,
+	DEVICE_SESSION_NOT_ALLOWED: DeviceSessionNotAllowedError,
 };
 
 export interface DeviceRequestResult {
@@ -685,7 +745,13 @@ export function createApiClient(baseUrl?: string): ApiClient {
 			throw err;
 		}
 		if (!response.ok) {
-			throw await buildApiError(response);
+			const error = await buildApiError(response);
+			const session = sessionSent(options.headers);
+			if (session !== undefined && endsSession(error, path)) {
+				await forgetEndedSession(origin, session);
+				throw new SessionEndedError(error.code, error.retryAfter, error.body);
+			}
+			throw error;
 		}
 		return response;
 	}
@@ -720,7 +786,11 @@ export function createApiClient(baseUrl?: string): ApiClient {
 		},
 
 		async deviceRequest() {
-			const response = await request('/api/device/request', { method: 'POST' });
+			// Names the CLI on the approval page (api-spec §3.1.5).
+			const response = await request('/api/device/request', {
+				method: 'POST',
+				headers: { 'X-Poli-Client': 'cli' },
+			});
 			return response.json() as Promise<DeviceRequestResult>;
 		},
 
@@ -1022,6 +1092,42 @@ export function createApiClient(baseUrl?: string): ApiClient {
 			return response.json() as Promise<PublishResult>;
 		},
 	};
+}
+
+/**
+ * The session token a request sent, if it sent one: a bearer that is not an
+ * API key (`pp_…`), the API's own discriminator (api-spec §3.2).
+ */
+function sessionSent(headers: RequestInit['headers']): string | undefined {
+	const authorization = new Headers(headers).get('Authorization');
+	const match = authorization === null ? null : /^Bearer (.+)$/.exec(authorization);
+	if (!match || match[1].startsWith('pp_')) return undefined;
+	return match[1];
+}
+
+/** The answers that mean the session sent has ended (api-spec §3.1.8). */
+function endsSession(error: ApiError, path: string): boolean {
+	if (error.httpStatus !== 401) return false;
+	return (
+		error.code === 'SESSION_EXPIRED' ||
+		error.code === 'UNAUTHORIZED' ||
+		(error.code === 'MISSING_API_KEY' && path.startsWith('/v1/'))
+	);
+}
+
+/**
+ * Deletes the stored token the API just refused, keeping the rest of the
+ * credentials file. A store that cannot be changed is left as it is: the
+ * error still tells the user to log in again, which replaces the token.
+ */
+async function forgetEndedSession(origin: string, session: string): Promise<void> {
+	try {
+		// Loaded here: the credentials module depends on this one.
+		const { forgetSession } = await import('./credentials.js');
+		await forgetSession(origin, session);
+	} catch {
+		// See above.
+	}
 }
 
 async function buildApiError(response: Response): Promise<ApiError> {

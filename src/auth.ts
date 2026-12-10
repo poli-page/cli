@@ -1,4 +1,4 @@
-import { readCredentials, sessionFor } from './credentials.js';
+import { hasStoredSession, readCredentials, storedSessionToken } from './credentials.js';
 
 export type AuthContext =
 	| { mode: 'session'; session: string; authorization: string; orgIdHeader: string }
@@ -15,6 +15,28 @@ export type AuthContext =
 export const SESSION_IGNORED_HINT =
 	'Your `poli login` session is not used while POLI_PAGE_API_KEY is set: unset it to use the session.';
 
+/**
+ * A session is stored, for a folder linked to no cloud project. It carries
+ * the session, already read and checked against this run's origin, and the
+ * email stored with it, for a command that can work without the link
+ * (`poli whoami`); the token is kept out of what the error prints.
+ */
+export class ProjectNotLinkedError extends Error {
+	readonly #session: string;
+
+	constructor(
+		session: string,
+		readonly email: string
+	) {
+		super("This folder isn't linked to a cloud project. Run `poli link` first.");
+		this.#session = session;
+	}
+
+	get session(): string {
+		return this.#session;
+	}
+}
+
 export interface ResolveAuthOptions {
 	manifestOrgId?: string;
 	homeDir?: string;
@@ -30,24 +52,25 @@ export async function resolveAuth(options: ResolveAuthOptions = {}): Promise<Aut
 	const envKey = process.env.POLI_PAGE_API_KEY;
 	const credentials = await readCredentials(options.homeDir);
 	if (envKey) {
+		const sessionStored = await hasStoredSession(credentials);
 		if (!API_KEY.test(envKey)) {
 			throw new Error(
-				`POLI_PAGE_API_KEY must be a Poli Page API key: \`pp_<environment>_…\` (e.g. \`pp_sandbox_…\`, \`pp_live_…\`), the environment name followed by 32 lowercase hex characters.${credentials?.session ? ` ${SESSION_IGNORED_HINT}` : ''}`
+				`POLI_PAGE_API_KEY must be a Poli Page API key: \`pp_<environment>_…\` (e.g. \`pp_sandbox_…\`, \`pp_live_…\`), the environment name followed by 32 lowercase hex characters.${sessionStored ? ` ${SESSION_IGNORED_HINT}` : ''}`
 			);
 		}
 		return {
 			mode: 'api-key',
 			authorization: `Bearer ${envKey}`,
 			environment: envKey.slice('pp_'.length, envKey.indexOf('_', 'pp_'.length)),
-			...(credentials?.session ? { sessionIgnored: true as const } : {}),
+			...(sessionStored ? { sessionIgnored: true as const } : {}),
 		};
 	}
 
-	if (credentials?.session) {
-		const session = sessionFor(credentials);
-		if (!options.manifestOrgId) {
-			throw new Error("This folder isn't linked to a cloud project. Run `poli link` first.");
-		}
+	// Read before the link is checked: a file whose keychain entry is gone
+	// is no session, and says "Not logged in" rather than "not linked".
+	const session = await storedSessionToken(credentials, options.homeDir);
+	if (credentials && session !== null) {
+		if (!options.manifestOrgId) throw new ProjectNotLinkedError(session, credentials.email);
 		return {
 			mode: 'session',
 			session,

@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { executeDocumentsGet, printDescriptor } from '../../../src/commands/documents/get.js';
-import { writeCredentials } from '../../../src/credentials.js';
+import { seedSession } from '../../helpers/session.js';
 import {
 	DocumentNotFoundError,
 	DocumentGoneError,
@@ -109,11 +109,10 @@ describe('executeDocumentsGet', () => {
 				templates: [],
 			})
 		);
-		await writeCredentials(
+		await seedSession(
 			{
 				session: 'sess-tok',
 				user: { id: 'u', name: 'X', email: 'x@x.com' },
-				orgs: { acme: {} },
 			},
 			fakeHome
 		);
@@ -139,11 +138,10 @@ describe('executeDocumentsGet', () => {
 	});
 
 	it('throws a friendly error when session is set but no project is linked', async () => {
-		await writeCredentials(
+		await seedSession(
 			{
 				session: 'sess-tok',
 				user: { id: 'u', name: 'X', email: 'x@x.com' },
-				orgs: {},
 			},
 			fakeHome
 		);

@@ -99,10 +99,30 @@ The CLI supports two authentication modes. Both flow through the same internal r
 ```bash
 poli login    # device authorization flow — opens your browser
 poli whoami   # show the current session and active org
-poli logout   # delete ~/.polipage/credentials, then revoke the session
+poli logout   # delete the stored session, then revoke it
 ```
 
-After `poli login`, the session token is stored at `~/.polipage/credentials` and used by every command that needs it (while `POLI_PAGE_API_KEY` is set, the commands that accept a key use the key instead: see [Precedence](#precedence)).
+After `poli login`, the session token is stored in your OS keychain and used by every command that needs it (while `POLI_PAGE_API_KEY` is set, the commands that accept a key use the key instead: see [Precedence](#precedence)). See [Where the session is stored](#where-the-session-is-stored).
+
+#### Where the session is stored
+
+The token goes to the OS credential store, in the entry the Poli Page desktop editor will share, so logging in (or out) from one does it for the other. The editor uses this entry only from the version that implements it, not released yet: until then the CLI and the editor each need their own login.
+
+| OS      | Store                                                    | Entry                                                     |
+| ------- | -------------------------------------------------------- | --------------------------------------------------------- |
+| macOS   | login keychain, generic password                         | service `poli-page`, account = the API origin (`https://api.poli.page`) |
+| Windows | Credential Manager, generic credential                   | target `poli-page:<origin>`, user name = the origin       |
+| Linux   | Secret Service (GNOME Keyring, KWallet) through libsecret | `service=poli-page`, `username=<origin>`                  |
+
+`~/.polipage/credentials` (`0600`) keeps only what is not secret: `{ "version": 2, "origin", "apiUrl"?, "email", "tokenStore": "keychain" }`. On macOS the first read by the other tool can show the system's "allow access" prompt once.
+
+With no keychain available (a Linux host without a Secret Service, a container, a locked or refused store, or one that does not answer within 5 seconds, such as a locked Secret Service waiting on an unlock prompt), the token is kept in the file as `session` with `tokenStore: "file"`, and the CLI says so on stderr at login and once a day after that: `No OS keychain is available: your session token is stored in ~/.polipage/credentials (readable by your user only).` CI does not need a keychain: it uses `POLI_PAGE_API_KEY`.
+
+A credentials file written by an older CLI (with `session` in it) is moved on first use: the token is written to the keychain and read back, then the file is rewritten without `session` (and without the `user` and `orgs` fields older versions kept). If the keychain refuses the write or the read-back, the file is left as it was, with the warning; if the file cannot be rewritten, it is left as it was and the next run moves the token again.
+
+Downgrading the CLI below the version that moved the token to the keychain leaves the session there, where the older CLI does not look: run `poli logout` first.
+
+When the API ends the session (7 days without use, 90 days after the login at the latest, a sign-out elsewhere, a password change or reset), the next command deletes the stored token, keeps the rest of the file, prints `Your session has ended (expired or revoked). Run \`poli login\`.` and exits `4`. A route a CLI session may not use (account, members, billing, keys) answers `This action needs the dashboard: <dashboard URL>`, exit `4`: the CLI never creates an API key.
 
 ### Programmatic (CI / CD / scripts)
 
@@ -232,13 +252,13 @@ Flags:
 
 #### `poli login`
 
-Opens your browser for the device authorization flow and stores the session token at `~/.polipage/credentials`.
+Opens your browser for the device authorization flow and stores the session token in the OS keychain (see [Where the session is stored](#where-the-session-is-stored)). The device request names the CLI (`X-Poli-Client: cli`), so the approval page shows which application asks. A login to another API origin deletes the keychain entry of the previous one.
 
 It first prints the API host it logs into. The browser opens only an `https` page on the API's own site (`poli.page` or a subdomain; a local page when the API is local): any other verification URL the API sends is printed, not opened, and login exits `3`. A login not confirmed in the browser before the device code expires exits `4`. The API URL is stored in the credentials file only when you chose it: `--api-url`, your own `POLI_API_URL`, or the `apiUrl` an earlier login stored. A `poli-page.json` `cloud.apiUrl` is never stored.
 
 #### `poli logout`
 
-Deletes the local credentials file, then revokes the session it held on the API origin that issued it (`POST /api/auth/sign-out`), so the file is gone even if the revoke hangs or is interrupted. If the revoke fails (network error, API error, an origin the CLI does not trust), a warning says the session stays valid until it expires; the exit code is `0` either way. If the file cannot be deleted (for example a read-only `~/.polipage`), the CLI still tries to revoke the session (a failed revoke gets the same warning), an error asks you to delete the file by hand, and the exit code is `6`.
+Deletes the keychain entry of the stored origin and the local credentials file, then revokes the session they held on the API origin that issued it (`POST /api/auth/sign-out`), so neither is left even if the revoke hangs or is interrupted. Once the editor shares the entry, this logs the editor out too. If the revoke fails (network error, API error, an origin the CLI does not trust), a warning says the session stays valid until it expires; the exit code is `0` either way. If the keychain will not give the token (locked), the session cannot be revoked and the same warning is printed. A credentials file the CLI cannot read (damaged, or of a later version) still gets the keychain entry of the API the command talks to deleted, and its session revoked. If the file cannot be deleted (for example a read-only `~/.polipage`), the CLI still tries to revoke the session (a failed revoke gets the same warning), an error asks you to delete the file by hand, and the exit code is `6`; a keychain entry that cannot be deleted is reported the same way (exit `6`).
 
 #### `poli whoami`
 
@@ -263,7 +283,7 @@ $ POLI_PAGE_API_KEY=pp_staging_xxx poli whoami
 pp_staging_xxx…abcd @ acme (api-key, environment=staging, role=admin)
 ```
 
-Flag: `--json` to dump the raw `/v1/me` payload (or, in `session-no-org` mode, `{ mode, user, orgs }`).
+Flag: `--json` to dump the raw `/v1/me` payload (or, in `session-no-org` mode, `{ mode, user, orgs }`, where `user` is `{ email }`: the credentials file keeps no other identity).
 
 ### Cloud sync
 
@@ -757,9 +777,9 @@ Imperative commands (`init` without `--starter`, `new`, `link`, `unlink`, `logou
 | `1`  | Recoverable inconsistency (already linked; `documents verify` found no matching document, or the data does not match) |
 | `2`  | Invalid usage (bad args, template not found, project not published in that environment, `PROJECT_NOT_FOUND`, non-TTY context where TTY is required) |
 | `3`  | Network / API error (timeout, 5xx, unspecified 4xx)                                                    |
-| `4`  | Not authenticated: run `poli login` or set `POLI_PAGE_API_KEY`; or the API answered `MISSING_API_KEY`, `INVALID_API_KEY` or `API_KEY_EXPIRED`; or `poli login` timed out |
+| `4`  | Not authenticated: run `poli login` or set `POLI_PAGE_API_KEY`; or the API answered `MISSING_API_KEY`, `INVALID_API_KEY` or `API_KEY_EXPIRED`; or the session ended; or the action needs the dashboard (`DEVICE_SESSION_NOT_ALLOWED`); or `poli login` timed out |
 | `5`  | Not authorized (insufficient role, protected environment, `PROJECT_OUT_OF_SCOPE`, `PROJECT_ROLE_REQUIRED`, `PROJECT_ACCESS_REQUIRES_PRO`, `THUMBNAILS_NOT_AVAILABLE`) |
-| `6`  | Invalid local state (no project, invalid `poli-page.json`, project not linked, empty folder where required) |
+| `6`  | Invalid local state (no project, invalid `poli-page.json`, project not linked, empty folder where required, a credentials file or keychain entry `poli logout` cannot delete) |
 | `7`  | Conflict: files changed both here and in the cloud draft, not settled (see [conflicts](#conflicts))     |
 
 These map to the centralised `ExitCode` constants in `src/exit-codes.ts`. Every handler routes errors through `errorToExitCode(err)`.
@@ -871,9 +891,25 @@ A service key publishes into its own environment only. Pass `--env <a>`, or use 
 
 `poli publish` with `POLI_PAGE_API_KEY` set to a key of another organization than the manifest's `cloud.orgId`. Since a key publishes to `cloud.projectSlug` in its own organization, the CLI refuses before any upload rather than publish to a same-slug project there. Use a service key of the linked organization, or, if the folder belongs to the key's organization, run `poli unlink`, then `poli link`. If you are logged in to the linked organization, the key wins over your session while it is set (the message then says so): unset `POLI_PAGE_API_KEY` to publish with the session. Exit code `2`.
 
+### `Your session has ended (expired or revoked). Run \`poli login\`.`
+
+The API refused your `poli login` session (`SESSION_EXPIRED`, `UNAUTHORIZED`, or `MISSING_API_KEY` on a `/v1` route): it was not used for 7 days, it is 90 days old, or it was signed out elsewhere, or your password was changed or reset. The stored token was deleted (the API origin, URL and email are kept). Run `poli login` again. Exit code `4`.
+
+### `This action needs the dashboard: <dashboard URL>`
+
+The API refused the CLI's session for this route (`DEVICE_SESSION_NOT_ALLOWED`): a CLI session renders, publishes, syncs and reads, and does not manage the account, members, billing, API keys or service accounts. Do it in the dashboard. Exit code `4`.
+
+### `No OS keychain is available: your session token is stored in ~/.polipage/credentials (readable by your user only).`
+
+No OS credential store took the token (see [Where the session is stored](#where-the-session-is-stored)), so it is kept in the credentials file, readable by your user only. On Linux, install and unlock a Secret Service (GNOME Keyring or KWallet); the next command moves the token there. Shown at login and once a day.
+
+### `Could not read your session from the OS keychain (...). Unlock it and try again, or run \`poli login\`.`
+
+The credentials file says the token is in the keychain, but the keychain refused to give it (locked, or access denied), or did not answer within 5 seconds. Unlock it, or log in again. Exit code `4`.
+
 ### `Not authenticated: your session has expired or no API key was sent. Run \`poli login\`, or set POLI_PAGE_API_KEY...`
 
-The API answered `MISSING_API_KEY`: it received no valid credential. Either your `poli login` session has expired (run `poli login` again), or no API key was sent (create a key on the dashboard's API keys page and export it as `POLI_PAGE_API_KEY`). Exit code `4`.
+The API answered `MISSING_API_KEY`: it received no valid credential. Create a key on the dashboard's API keys page and export it as `POLI_PAGE_API_KEY`, or run `poli login`. Exit code `4`.
 
 ### `This API key is not valid: it is unknown or was revoked, its environment was deleted, or its service account was disabled or deleted...`
 

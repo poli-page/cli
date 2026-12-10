@@ -12,7 +12,7 @@ import {
 	formatRenderJson,
 	renderLabel,
 } from '../../src/commands/render.js';
-import { writeCredentials } from '../../src/credentials.js';
+import { seedSession } from '../helpers/session.js';
 import { writeManifest, readManifest } from '../../src/manifest.js';
 import { errorToExitCode } from '../../src/exit-codes.js';
 import {
@@ -176,11 +176,10 @@ describe('poli render', () => {
 		};
 		await writeManifest(projectDir, manifest);
 
-		await writeCredentials(
+		await seedSession(
 			{
 				session: 'mock-session-token',
 				user: { id: 'user_1', name: 'Test', email: 'test@test.com' },
-				orgs: { acme: {} },
 			},
 			fakeHome
 		);

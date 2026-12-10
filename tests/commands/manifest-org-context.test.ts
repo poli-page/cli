@@ -7,7 +7,7 @@ import { executeDocumentsDelete } from '../../src/commands/documents/delete.js';
 import { executeDocumentsPreview } from '../../src/commands/documents/preview.js';
 import { executeDocumentsThumbnails } from '../../src/commands/documents/thumbnails.js';
 import { executeWhoami } from '../../src/commands/auth.js';
-import { writeCredentials } from '../../src/credentials.js';
+import { seedSession } from '../helpers/session.js';
 import { ManifestValidationError } from '../../src/manifest.js';
 import { MANIFEST_FILENAME } from '../../src/constants.js';
 import { createFakeApiClient } from '../helpers/fake-api-client.js';
@@ -66,11 +66,10 @@ describe('commands that read the manifest for cloud.orgId', () => {
 		fakeHome = await mkdtemp(join(tmpdir(), 'poli-org-context-home-'));
 		savedEnv = process.env.POLI_PAGE_API_KEY;
 		delete process.env.POLI_PAGE_API_KEY;
-		await writeCredentials(
+		await seedSession(
 			{
 				session: 'sess-tok',
 				user: { id: 'u', name: 'X', email: 'x@x.com' },
-				orgs: { acme: {} },
 			},
 			fakeHome
 		);

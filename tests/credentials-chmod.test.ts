@@ -3,11 +3,8 @@ import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/
 import * as fsPromises from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import {
-	writeCredentials,
-	writePrivateFile,
-	type StoredCredentials,
-} from '../src/credentials.js';
+import { getSessionToken, saveSession, writePrivateFile } from '../src/credentials.js';
+import { fakeKeyring } from './helpers/fake-keyring.js';
 import { CREDENTIALS_DIR, CREDENTIALS_FILENAME } from '../src/constants.js';
 
 vi.mock('node:fs/promises', async (importOriginal) => {
@@ -15,14 +12,8 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 	return { ...actual, chmod: vi.fn(actual.chmod), rename: vi.fn(actual.rename) };
 });
 
-describe('writeCredentials when the file cannot be tightened', () => {
+describe('saveSession when the file cannot be tightened', () => {
 	let fakeHome: string;
-
-	const mockCredentials: StoredCredentials = {
-		session: 'test-session-token',
-		user: { id: 'user_1', name: 'Xavier', email: 'xavier@test.com' },
-		orgs: {},
-	};
 
 	beforeEach(async () => {
 		fakeHome = await mkdtemp(join(tmpdir(), 'poli-test-'));
@@ -35,6 +26,8 @@ describe('writeCredentials when the file cannot be tightened', () => {
 	});
 
 	it('should not write the secrets into a file it could not tighten', async () => {
+		// No keychain: the token goes into the file.
+		fakeKeyring.available = false;
 		const dir = join(fakeHome, CREDENTIALS_DIR);
 		const path = join(dir, CREDENTIALS_FILENAME);
 		await mkdir(dir, { mode: 0o700 });
@@ -47,7 +40,16 @@ describe('writeCredentials when the file cannot be tightened', () => {
 			await actual.chmod(target, mode);
 		});
 
-		await expect(writeCredentials(mockCredentials, fakeHome)).rejects.toThrow(/EPERM/);
+		await expect(
+			saveSession(
+				{
+					origin: 'https://api.poli.page',
+					email: 'xavier@test.com',
+					session: 'test-session-token',
+				},
+				fakeHome
+			)
+		).rejects.toThrow(/EPERM/);
 		expect(await readFile(path, 'utf-8')).toBe('{}\n');
 		expect(await readdir(dir)).toEqual([CREDENTIALS_FILENAME]);
 	});
@@ -96,5 +98,47 @@ describe('writePrivateFile', () => {
 		await expect(writePrivateFile('store.json', 'new\n', fakeHome)).rejects.toThrow(/EIO/);
 		expect(await readFile(path, 'utf-8')).toBe('old\n');
 		expect(await readdir(dir)).toEqual(['store.json']);
+	});
+});
+
+describe('moving a token kept in the file to the keychain, when the rewrite fails', () => {
+	let fakeHome: string;
+	const V1_FILE =
+		JSON.stringify({
+			origin: 'https://api.poli.page',
+			session: 'v1-token',
+			user: { email: 'xavier@test.com' },
+		}) + '\n';
+
+	beforeEach(async () => {
+		fakeHome = await mkdtemp(join(tmpdir(), 'poli-test-'));
+		await mkdir(join(fakeHome, CREDENTIALS_DIR), { mode: 0o700 });
+		await writeFile(join(fakeHome, CREDENTIALS_DIR, CREDENTIALS_FILENAME), V1_FILE, {
+			mode: 0o600,
+		});
+	});
+
+	afterEach(async () => {
+		vi.mocked(fsPromises.rename).mockReset();
+		await rm(fakeHome, { recursive: true, force: true });
+	});
+
+	it('gives the token, leaves the file as it was, and moves it on the next run', async () => {
+		const path = join(fakeHome, CREDENTIALS_DIR, CREDENTIALS_FILENAME);
+		vi.mocked(fsPromises.rename).mockRejectedValueOnce(
+			Object.assign(new Error('EIO: i/o error'), { code: 'EIO' })
+		);
+
+		expect(await getSessionToken(fakeHome, 'https://api.poli.page')).toBe('v1-token');
+		expect(fakeKeyring.get('poli-page', 'https://api.poli.page')).toBe('v1-token');
+		expect(await readFile(path, 'utf-8')).toBe(V1_FILE);
+
+		expect(await getSessionToken(fakeHome, 'https://api.poli.page')).toBe('v1-token');
+		expect(JSON.parse(await readFile(path, 'utf-8'))).toEqual({
+			version: 2,
+			origin: 'https://api.poli.page',
+			email: 'xavier@test.com',
+			tokenStore: 'keychain',
+		});
 	});
 });

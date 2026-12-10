@@ -15,7 +15,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { executeClone } from '../../src/commands/clone.js';
 import { createProgram } from '../../src/program.js';
-import { writeCredentials } from '../../src/credentials.js';
+import { seedSession } from '../helpers/session.js';
 import { isLinkConfirmed } from '../../src/cloud-link.js';
 import { readBases } from '../../src/draft-bases.js';
 import { readSyncableFiles } from '../../src/project-sync.js';
@@ -108,8 +108,8 @@ describe('poli clone', () => {
 	beforeEach(async () => {
 		cwd = await realpath(await mkdtemp(join(tmpdir(), 'poli-clone-')));
 		home = await mkdtemp(join(tmpdir(), 'poli-home-'));
-		await writeCredentials(
-			{ session: 'sess', user: { id: 'u', name: 'X', email: 'x@x.com' }, orgs: {} },
+		await seedSession(
+			{ session: 'sess', user: { id: 'u', name: 'X', email: 'x@x.com' } },
 			home
 		);
 	});

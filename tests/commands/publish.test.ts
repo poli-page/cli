@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { executePublish } from '../../src/commands/publish.js';
 import { createProgram } from '../../src/program.js';
-import { writeCredentials } from '../../src/credentials.js';
+import { seedSession } from '../helpers/session.js';
 import {
 	ApiError,
 	EnvironmentNotFoundError,
@@ -127,11 +127,10 @@ describe('poli publish', () => {
 		vi.stubEnv('POLI_PAGE_API_KEY', '');
 		projectDir = await mkdtemp(join(tmpdir(), 'poli-publish-'));
 		fakeHome = await mkdtemp(join(tmpdir(), 'poli-publish-home-'));
-		await writeCredentials(
+		await seedSession(
 			{
 				session: 'session-token',
 				user: { id: 'u1', name: 'X', email: 'x@x' },
-				orgs: { acme: {} },
 			},
 			fakeHome
 		);
@@ -598,11 +597,10 @@ describe('poli publish', () => {
 		});
 
 		it("refuses another --env with a session stored, saying to unset the key to use the session", async () => {
-			await writeCredentials(
+			await seedSession(
 				{
 					session: 'session-token',
 					user: { id: 'u1', name: 'X', email: 'x@x' },
-					orgs: { acme: {} },
 				},
 				fakeHome
 			);
@@ -644,11 +642,10 @@ describe('poli publish', () => {
 		});
 
 		it('refuses a key of another organization with a session stored, saying to unset the key to use the session', async () => {
-			await writeCredentials(
+			await seedSession(
 				{
 					session: 'session-token',
 					user: { id: 'u1', name: 'X', email: 'x@x' },
-					orgs: { acme: {} },
 				},
 				fakeHome
 			);
@@ -706,11 +703,10 @@ describe('poli publish', () => {
 		});
 
 		it('refuses a standard key with a session stored, saying to unset the key to use the session', async () => {
-			await writeCredentials(
+			await seedSession(
 				{
 					session: 'session-token',
 					user: { id: 'u1', name: 'X', email: 'x@x' },
-					orgs: { acme: {} },
 				},
 				fakeHome
 			);
@@ -762,11 +758,10 @@ describe('poli publish', () => {
 		});
 
 		it('the key wins over a stored session', async () => {
-			await writeCredentials(
+			await seedSession(
 				{
 					session: 'session-token',
 					user: { id: 'u1', name: 'X', email: 'x@x' },
-					orgs: { acme: {} },
 				},
 				fakeHome
 			);

@@ -1,7 +1,7 @@
 import { Command } from 'commander';
 import { readProjectManifest, readProjectManifestJson, writeManifest } from '../manifest.js';
 import { parseManifestWithoutCloud } from '../manifest.schema.js';
-import { getSessionToken, readCredentials, sessionFor } from '../credentials.js';
+import { getSessionToken, readCredentials, storedSessionToken } from '../credentials.js';
 import { ApiError, createApiClient, type ApiClient, type ProjectAccess } from '../api-client.js';
 import { collectProjectPayload } from '../project-loader.js';
 import { listProjectFiles } from '../project-sync.js';
@@ -308,15 +308,15 @@ export function registerLinkCommands(program: Command) {
 				try {
 					// Refused before any request.
 					const accessFlags = parseAccessFlags(opts);
-					const credentials = await readCredentials();
-					if (!credentials) {
+					const session = await storedSessionToken(await readCredentials());
+					if (session === null) {
 						console.error(chalk.red('Not logged in. Run "poli login" first.'));
 						process.exitCode = ExitCode.NOT_AUTHENTICATED;
 						return;
 					}
 
 					const client = createApiClient();
-					const orgs = await client.getOrganizations(sessionFor(credentials));
+					const orgs = await client.getOrganizations(session);
 
 					if (orgs.length === 0) {
 						console.error(

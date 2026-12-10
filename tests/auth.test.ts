@@ -3,13 +3,13 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { resolveAuth, SESSION_IGNORED_HINT } from '../src/auth.js';
-import { writeCredentials, type StoredCredentials } from '../src/credentials.js';
+import { seedSession, type TestSession } from './helpers/session.js';
 import { testApiKey } from './helpers/api-key.js';
+import { fakeKeyring } from './helpers/fake-keyring.js';
 
-const baseCredentials: StoredCredentials = {
+const baseCredentials: TestSession = {
 	session: 'session-token-abc',
 	user: { id: 'user_1', name: 'Xavier', email: 'xavier@test.com' },
-	orgs: {},
 };
 
 describe('resolveAuth', () => {
@@ -33,7 +33,7 @@ describe('resolveAuth', () => {
 
 	describe('session mode (credentials present)', () => {
 		it('returns session mode with X-Poli-Org-Id when manifest orgId is provided', async () => {
-			await writeCredentials(baseCredentials, fakeHome);
+			await seedSession(baseCredentials, fakeHome);
 			const ctx = await resolveAuth({
 				manifestOrgId: 'org-123',
 				homeDir: fakeHome,
@@ -47,12 +47,12 @@ describe('resolveAuth', () => {
 		});
 
 		it('throws a friendly error when manifest has no orgId', async () => {
-			await writeCredentials(baseCredentials, fakeHome);
+			await seedSession(baseCredentials, fakeHome);
 			await expect(resolveAuth({ homeDir: fakeHome })).rejects.toThrow(/isn't linked/i);
 		});
 
 		it('gives way to POLI_PAGE_API_KEY when both are set', async () => {
-			await writeCredentials(baseCredentials, fakeHome);
+			await seedSession(baseCredentials, fakeHome);
 			process.env.POLI_PAGE_API_KEY = testApiKey('sandbox');
 			const ctx = await resolveAuth({
 				manifestOrgId: 'org-123',
@@ -67,7 +67,7 @@ describe('resolveAuth', () => {
 		});
 
 		it('refuses a malformed POLI_PAGE_API_KEY even with a session stored', async () => {
-			await writeCredentials(baseCredentials, fakeHome);
+			await seedSession(baseCredentials, fakeHome);
 			process.env.POLI_PAGE_API_KEY = 'not_a_key';
 			const refusal = resolveAuth({ manifestOrgId: 'org-123', homeDir: fakeHome });
 			await expect(refusal).rejects.toThrow(/POLI_PAGE_API_KEY must be/);
@@ -79,6 +79,31 @@ describe('resolveAuth', () => {
 			const refusal = resolveAuth({ homeDir: fakeHome });
 			await expect(refusal).rejects.toThrow(/POLI_PAGE_API_KEY must be/);
 			await expect(refusal).rejects.not.toThrow(SESSION_IGNORED_HINT);
+		});
+	});
+
+	describe('a credentials file whose keychain entry is gone (a logout from the editor)', () => {
+		beforeEach(async () => {
+			await seedSession(baseCredentials, fakeHome);
+			fakeKeyring.entries.clear();
+		});
+
+		it('counts as not logged in, linked or not', async () => {
+			await expect(
+				resolveAuth({ manifestOrgId: 'org-123', homeDir: fakeHome })
+			).rejects.toThrow(/Not logged in/);
+			await expect(resolveAuth({ homeDir: fakeHome })).rejects.toThrow(/Not logged in/);
+		});
+
+		it('keeps the session hint with POLI_PAGE_API_KEY, from the file alone (no keychain call)', async () => {
+			process.env.POLI_PAGE_API_KEY = testApiKey('sandbox');
+			expect(await resolveAuth({ manifestOrgId: 'org-123', homeDir: fakeHome })).toEqual({
+				mode: 'api-key',
+				authorization: `Bearer ${testApiKey('sandbox')}`,
+				environment: 'sandbox',
+				sessionIgnored: true,
+			});
+			expect(fakeKeyring.hanging).toBe(0);
 		});
 	});
 
