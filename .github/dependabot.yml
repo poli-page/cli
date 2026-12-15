@@ -1,13 +1,15 @@
 # Dependabot: bump only when forced, by the smallest step (same policy as
 # poli-page/poli-page .github/dependabot.yml, agreed 2026-12-15).
 #
-# - Version updates only for our own packages (`allow` below: the SDK, the API
-#   contract action). A newer third-party release alone opens nothing.
-# - Security updates still open for every dependency, at the lowest fixed
+# - Version updates are off for every dependency, ours included: each entry
+#   ignores '*' by update type, so a newer release alone opens nothing.
+#   Security updates still open for every dependency, at the lowest fixed
 #   version, grouped per ecosystem (`applies-to: security-updates`).
-# - End of support or a named need: add that dependency to the entry's `allow`
-#   with an `ignore` cap just above the target (e.g. `versions: ['>=3']`), let
-#   Dependabot open the PR, then remove both once it merges.
+# - Never a standing `allow`: it filters security updates too
+#   (security_update_not_possible, poli-page/poli-page#2743).
+# - End of support or a named need: in that entry, replace the '*' ignore with
+#   `allow` naming that one dependency, plus an `ignore` cap just above the
+#   target (e.g. `versions: ['>=3']`). Put the '*' ignore back once it merges.
 # - Never `open-pull-requests-limit: 0`: it suppressed security PRs in
 #   poli-page/poli-page.
 
@@ -21,11 +23,12 @@ updates:
           - dependencies
       cooldown:
           default-days: 3
-      allow:
-          - dependency-name: '*poli-page*'
-          - dependency-name: '*poli_page*'
-          - dependency-name: '*PoliPage*'
-          - dependency-name: 'page.poli*'
+      ignore:
+          - dependency-name: '*'
+            update-types:
+                - version-update:semver-major
+                - version-update:semver-minor
+                - version-update:semver-patch
       groups:
           security-npm:
               applies-to: security-updates
@@ -40,8 +43,12 @@ updates:
           - ci
       cooldown:
           default-days: 3
-      allow:
-          - dependency-name: 'poli-page/*'
+      ignore:
+          - dependency-name: '*'
+            update-types:
+                - version-update:semver-major
+                - version-update:semver-minor
+                - version-update:semver-patch
       groups:
           security-github-actions:
               applies-to: security-updates
