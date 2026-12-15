@@ -1,0 +1,49 @@
+# Dependabot: bump only when forced, by the smallest step (same policy as
+# poli-page/poli-page .github/dependabot.yml, agreed 2026-12-15).
+#
+# - Version updates only for our own packages (`allow` below: the SDK, the API
+#   contract action). A newer third-party release alone opens nothing.
+# - Security updates still open for every dependency, at the lowest fixed
+#   version, grouped per ecosystem (`applies-to: security-updates`).
+# - End of support or a named need: add that dependency to the entry's `allow`
+#   with an `ignore` cap just above the target (e.g. `versions: ['>=3']`), let
+#   Dependabot open the PR, then remove both once it merges.
+# - Never `open-pull-requests-limit: 0`: it suppressed security PRs in
+#   poli-page/poli-page.
+
+version: 2
+updates:
+    - package-ecosystem: npm
+      directory: /
+      schedule:
+          interval: weekly
+      labels:
+          - dependencies
+      cooldown:
+          default-days: 3
+      allow:
+          - dependency-name: '*poli-page*'
+          - dependency-name: '*poli_page*'
+          - dependency-name: '*PoliPage*'
+          - dependency-name: 'page.poli*'
+      groups:
+          security-npm:
+              applies-to: security-updates
+              patterns:
+                  - '*'
+    - package-ecosystem: github-actions
+      directory: /
+      schedule:
+          interval: weekly
+      labels:
+          - dependencies
+          - ci
+      cooldown:
+          default-days: 3
+      allow:
+          - dependency-name: 'poli-page/*'
+      groups:
+          security-github-actions:
+              applies-to: security-updates
+              patterns:
+                  - '*'
