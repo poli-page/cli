@@ -61,11 +61,12 @@ describe('cli program shape — render', () => {
 	});
 });
 
-// Publishing to an environment replaced the version workflow, and the
-// authenticated HTML preview is gone from the API: none of these commands
-// exist, and neither do the client calls they used.
-describe('cli program shape — no versions, push or preview', () => {
-	const removed = ['push', 'promote', 'unpromote', 'versions', 'preview', 'checkout'];
+// Publishing to an environment replaced the version workflow: none of these
+// commands exist, and neither do the client calls they used. `renderPreview`
+// called the retired `POST /v1/render/preview`; `poli preview` now calls
+// `POST /v1/preview` through `previewTemplate`.
+describe('cli program shape — no versions or push', () => {
+	const removed = ['push', 'promote', 'unpromote', 'versions', 'checkout'];
 
 	it.each(removed)('has no `%s` command', (name) => {
 		const names = createProgram().commands.map((c) => c.name());
@@ -77,6 +78,11 @@ describe('cli program shape — no versions, push or preview', () => {
 		for (const name of removed) {
 			expect(help).not.toMatch(new RegExp(`^ {2}${name}\\b`, 'm'));
 		}
+	});
+
+	it('has `poli preview` with -o / -d / --no-open / --json', () => {
+		const longs = findCommand('preview').options.map((o) => o.long);
+		expect(longs).toEqual(['--output', '--data', '--no-open', '--json']);
 	});
 
 	it('keeps `poli documents preview`', () => {

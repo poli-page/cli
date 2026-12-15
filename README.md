@@ -603,6 +603,25 @@ Counter:
 - `sandbox` → free, never counted (and the only watermarked environment)
 - every other environment → counts in the monthly quota
 
+#### `poli preview <name@environment>`
+
+Preview a template as published in an environment, as HTML, through `POST /v1/preview` (api-spec §11.16): the same body as an environment render, but the API answers the preview-mode HTML instead of storing a document. Nothing is stored and nothing is counted, in any environment; `sandbox` stays watermarked. It takes a `poli login` session or an API key; with a key, the environment must be the key's own. The draft has no preview: `poli preview invoice` (or `invoice@draft`) is refused (exit `2`) with a pointer to `poli render invoice` and `poli dev`, which render the draft as a PDF.
+
+```bash
+poli preview invoice@sandbox                       # writes the HTML and opens it
+poli preview invoice@live --data ./mock.json       # custom data
+poli preview invoice@live -o ./invoice.html --no-open
+poli preview invoice@live --json | jq -r '.html'   # the HTML on stdout, no file
+```
+
+Without `-o` the HTML goes to `output/<name>/<format-orientation>/<name>.preview.html` in the project, which is refused before the call if it is a symlink or resolves outside the project through one; `-o` is written as given. The written file carries the same Content-Security-Policy meta as [`poli documents preview`](#poli-documents-preview-id). With `--json` (or piped) nothing is written or opened, and the CLI prints `{ "template", "environment", "html", "totalPages" }`. In a TTY:
+
+```
+✓ Previewed invoice@live → ./output/invoice/a4-portrait/invoice.preview.html (2 pages)
+```
+
+Errors are those of `poli render name@<environment>`, without the quota ones a preview cannot reach.
+
 ### Documents
 
 Documents are the cloud-stored output of every `poli render name@<environment>` invocation (or the same render endpoints called via the SDK or REST API); a draft render (`poli render name`) is never stored. The CLI lets you inspect, delete, and re-derive thumbnails or preview HTML from them.
@@ -768,7 +787,7 @@ Every command that returns a payload (renders, descriptors, publishes) follows t
 
 Either the summary **or** the JSON — never both at once. Errors always go to stderr with a clear message.
 
-Commands that take this contract: `render`, `documents get`, `documents preview`, `documents thumbnails`, `documents proof`, `documents verify`, `whoami`, `publish`, `env list`, `env remove-project`, `init --starter`, `clone`, `sync`.
+Commands that take this contract: `render`, `preview`, `documents get`, `documents preview`, `documents thumbnails`, `documents proof`, `documents verify`, `whoami`, `publish`, `env list`, `env remove-project`, `init --starter`, `clone`, `sync`.
 
 Imperative commands (`init` without `--starter`, `new`, `link`, `unlink`, `logout`, `documents delete`, `login`) don't have a JSON payload to forward: they just acknowledge with a `✓` line on success.
 
