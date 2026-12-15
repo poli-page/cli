@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **`poli preview name@<environment>` previews a published template as HTML, free.** It sends the body of an environment render to `POST /v1/preview` (poli-page/poli-page#2657) and writes the preview-mode HTML to `output/<name>/<format-orientation>/<name>.preview.html`, or `-o`, with the Content-Security-Policy meta of `poli documents preview`, then opens it (`--no-open` to skip). Nothing is stored or counted, in any environment. `-d, --data` replaces the mock; `--json` (or a pipe) prints `{ template, environment, html, totalPages }` and writes nothing. It takes a session or an API key (the key's own environment only, refused before any call). The draft has no preview: `poli preview name` exits `2` and points to `poli render name` and `poli dev`. The API errors and the `PUBLISH_IN_PROGRESS` retry are those of `poli render name@<environment>`.
+
 ## [0.16.0] - 2026-12-10
 
 ### Added

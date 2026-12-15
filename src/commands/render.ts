@@ -9,7 +9,7 @@ import {
 	type ApiClient,
 	type RenderResult as ApiRenderResult,
 } from '../api-client.js';
-import { resolveAuth, SESSION_IGNORED_HINT } from '../auth.js';
+import { resolveAuth, SESSION_IGNORED_HINT, type AuthContext } from '../auth.js';
 import { isValidEnvironmentName } from '../environment-name.js';
 import { UsageError, errorToExitCode } from '../exit-codes.js';
 import { shouldEmitJson } from '../output.js';
@@ -71,7 +71,7 @@ export function parseTemplateSpec(spec: string): { name: string; target: string 
 	return { name, target: rest };
 }
 
-function validateTarget(name: string, target: string): void {
+export function validateTarget(name: string, target: string): void {
 	if (target === DRAFT) return;
 	if (target === 'latest' || /^\d/.test(target)) {
 		throw new UsageError(
@@ -81,6 +81,65 @@ function validateTarget(name: string, target: string): void {
 	if (!isValidEnvironmentName(target)) {
 		throw new UsageError(
 			`Invalid environment name \`${target}\`: 1-20 lowercase letters, digits and single inner hyphens, starting with a letter. Use \`${name}@<environment>\`.`
+		);
+	}
+}
+
+/**
+ * What a render and a preview share: the local template and its data (the
+ * mock, or `--data`), the linked project, the credential, and the body of
+ * `POST /v1/render` without its `environment`.
+ */
+export async function prepareTemplateCall(
+	templateName: string,
+	options: { cwd: string; data?: string; homeDir?: string }
+) {
+	const { cwd } = options;
+	const { manifest, projectDir } = await loadProject(cwd);
+	const entry = findTemplate(manifest, templateName);
+	const loaded = await loadTemplate(projectDir, entry);
+
+	let data = loaded.data;
+	let locale = loaded.locale;
+	if (options.data) {
+		const dataPath = resolve(cwd, options.data);
+		const raw = JSON.parse(await readFile(dataPath, 'utf-8'));
+		// Same dewrap as loadTemplate. --data fully replaces both data and
+		// locale; flat shapes pass through as-is.
+		const unwrapped = unwrapMockJson(raw);
+		data = unwrapped.data;
+		locale = unwrapped.locale;
+	}
+
+	if (!manifest.cloud?.projectSlug) {
+		throw new Error("This folder isn't linked to a cloud project. Run `poli link` first.");
+	}
+	const project = manifest.cloud.projectSlug;
+
+	const auth = await resolveAuth({
+		manifestOrgId: manifest.cloud.orgId,
+		homeDir: options.homeDir,
+	});
+	const payload = {
+		project,
+		template: entry.name,
+		data,
+		format: entry.format,
+		orientation: entry.orientation,
+		...(locale ? { locale } : {}),
+	};
+	return { entry, projectDir, project, auth, payload };
+}
+
+/** K1: a key reaches only the environment it is bound to. Refused before any call. */
+export function assertKeyEnvironment(
+	auth: AuthContext,
+	templateName: string,
+	target: string
+): void {
+	if (auth.mode === 'api-key' && target !== auth.environment) {
+		throw new UsageError(
+			`This API key renders the \`${auth.environment}\` environment, not \`${target}\`. Use \`${templateName}@${auth.environment}\`, or a key for \`${target}\`.${auth.sessionIgnored ? ` ${SESSION_IGNORED_HINT}` : ''}`
 		);
 	}
 }
@@ -105,29 +164,9 @@ export async function executeRender(
 		);
 	}
 
-	const { manifest, projectDir } = await loadProject(cwd);
-	const entry = findTemplate(manifest, templateName);
-	const loaded = await loadTemplate(projectDir, entry);
-
-	let data = loaded.data;
-	let locale = loaded.locale;
-	if (options.data) {
-		const dataPath = resolve(cwd, options.data);
-		const raw = JSON.parse(await readFile(dataPath, 'utf-8'));
-		// Same dewrap as loadTemplate. --data fully replaces both data and
-		// locale; flat shapes pass through as-is.
-		const unwrapped = unwrapMockJson(raw);
-		data = unwrapped.data;
-		locale = unwrapped.locale;
-	}
-
-	if (!manifest.cloud?.projectSlug) {
-		throw new Error("This folder isn't linked to a cloud project. Run `poli link` first.");
-	}
-	const project = manifest.cloud.projectSlug;
-
-	const auth = await resolveAuth({
-		manifestOrgId: manifest.cloud.orgId,
+	const { entry, projectDir, project, auth, payload } = await prepareTemplateCall(templateName, {
+		cwd,
+		data: options.data,
 		homeDir: options.homeDir,
 	});
 
@@ -158,14 +197,6 @@ export async function executeRender(
 	if (!options.output && !options.noDownload) await resolveWritable(projectDir, defaultRel);
 
 	const client = options.apiClient ?? createApiClient();
-	const payload = {
-		project,
-		template: entry.name,
-		data,
-		format: entry.format,
-		orientation: entry.orientation,
-		...(locale ? { locale } : {}),
-	};
 
 	// G1: only a session renders the draft. K1: a key renders only the
 	// environment it is bound to. Both are refused before any API call.
@@ -180,13 +211,9 @@ export async function executeRender(
 		return { kind: 'draft', template: entry.name, outputPath };
 	}
 
-	if (auth.mode === 'api-key' && target !== auth.environment) {
-		throw new UsageError(
-			`This API key renders the \`${auth.environment}\` environment, not \`${target}\`. Use \`${templateName}@${auth.environment}\`, or a key for \`${target}\`.${auth.sessionIgnored ? ` ${SESSION_IGNORED_HINT}` : ''}`
-		);
-	}
+	assertKeyEnvironment(auth, templateName, target);
 
-	const descriptor = await renderEnvironment(
+	const descriptor = await callEnvironment(
 		() =>
 			client.render(auth.authorization, auth.orgIdHeader, {
 				...payload,
@@ -209,22 +236,23 @@ export async function executeRender(
 }
 
 /**
- * Run an environment render, retrying once after `Retry-After` while a
- * publish of the same project and environment holds it, and turning the
- * environment errors into messages that say what to do.
+ * Run a call on a published environment (a render or a preview), retrying
+ * once after `Retry-After` while a publish of the same project and
+ * environment holds it, and turning the environment errors into messages
+ * that say what to do.
  */
-async function renderEnvironment(
-	render: () => Promise<ApiRenderResult>,
+export async function callEnvironment<T>(
+	call: () => Promise<T>,
 	ctx: { project: string; template: string; environment: string },
 	wait: (ms: number) => Promise<void>
-): Promise<ApiRenderResult> {
+): Promise<T> {
 	try {
 		try {
-			return await render();
+			return await call();
 		} catch (err) {
 			if (!(err instanceof ApiError) || err.code !== 'PUBLISH_IN_PROGRESS') throw err;
 			await wait((err.retryAfter ?? 1) * 1000);
-			return await render();
+			return await call();
 		}
 	} catch (err) {
 		throw describeEnvironmentError(err, ctx);

@@ -423,6 +423,13 @@ export interface DocumentPreviewResult {
 	pageCount: number;
 }
 
+/** A preview answer: the HTML body, and its page count from `X-Document-Page-Count` (0 when absent). */
+async function readPreviewHtml(response: Response): Promise<DocumentPreviewResult> {
+	const html = await response.text();
+	const pageCount = Number.parseInt(response.headers.get('X-Document-Page-Count') ?? '', 10);
+	return { html, pageCount: Number.isFinite(pageCount) ? pageCount : 0 };
+}
+
 /**
  * One project file on the wire (draft sync and publish). The API decodes
  * `content` by `encoding` only, never by the path's extension.
@@ -726,6 +733,16 @@ export interface ApiClient {
 		orgIdHeader: string,
 		payload: Record<string, unknown>
 	): Promise<Buffer>;
+	/**
+	 * `POST /v1/preview`: the preview-mode HTML of a template as published in
+	 * an environment, with the body of `POST /v1/render`. Key or session;
+	 * nothing is stored or counted (api-spec §11.16, G5).
+	 */
+	previewTemplate(
+		authorization: string,
+		orgIdHeader: string | undefined,
+		payload: Record<string, unknown>
+	): Promise<DocumentPreviewResult>;
 	getMe(authorization: string, orgIdHeader?: string): Promise<MeResponse>;
 	// `renderThumbnails` was retired with `/v1/render/thumbnails` (api-spec §11.4).
 	// Thumbnails now come from a stored document via `documentThumbnails`.
@@ -977,13 +994,7 @@ export function createApiClient(baseUrl?: string): ApiClient {
 					headers,
 				}
 			);
-			const html = await response.text();
-			const pageCountHeader = response.headers.get('X-Document-Page-Count');
-			const pageCount = pageCountHeader ? Number.parseInt(pageCountHeader, 10) : 0;
-			return {
-				html,
-				pageCount: Number.isFinite(pageCount) ? pageCount : 0,
-			};
+			return readPreviewHtml(response);
 		},
 
 		async documentProof(authorization, orgIdHeader, id) {
@@ -1063,6 +1074,22 @@ export function createApiClient(baseUrl?: string): ApiClient {
 				body: JSON.stringify(payload),
 			});
 			return Buffer.from(await response.arrayBuffer());
+		},
+
+		async previewTemplate(authorization, orgIdHeader, payload) {
+			const headers: Record<string, string> = {
+				'Content-Type': 'application/json',
+				Authorization: authorization,
+			};
+			if (orgIdHeader) {
+				headers['X-Poli-Org-Id'] = orgIdHeader;
+			}
+			const response = await request('/v1/preview', {
+				method: 'POST',
+				headers,
+				body: JSON.stringify(payload),
+			});
+			return readPreviewHtml(response);
 		},
 
 		async patchFiles(session, orgId, projectId, body) {
