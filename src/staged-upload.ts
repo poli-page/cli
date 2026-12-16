@@ -42,11 +42,11 @@ export const INLINE_PUBLISH_MAX_BYTES = 5 * 1024 * 1024;
 /** JSON's framing of one entry, with room to spare: keys, quotes, a base. */
 const ENTRY_OVERHEAD_BYTES = 200;
 
-/** A staged file that could not be sent. Names the path, never the URL. Exits 3. */
 /**
- * A staged file that could not be sent. `retryable` only when the request
- * itself failed (the network): a sync backs off and tries again; a storage
- * refusal is not retried.
+ * A staged file that could not be sent; names the path, never the URL, and
+ * exits 3. `retryable` when the request failed (the network) or storage
+ * answered a transient status (5xx, 429): a sync backs off and tries again.
+ * Any other refusal is not retried.
  */
 export class UploadError extends Error {
 	readonly exitCode = ExitCode.NETWORK_OR_API_ERROR;
@@ -107,7 +107,8 @@ export async function putStagedFile(
 	if (response.status === 403) return 'expired';
 	if (response.ok) return 'ok';
 	throw new UploadError(
-		`Could not upload ${JSON.stringify(oneLine(file.path))}: the storage answered HTTP ${response.status}.`
+		`Could not upload ${JSON.stringify(oneLine(file.path))}: the storage answered HTTP ${response.status}.`,
+		response.status >= 500 || response.status === 429
 	);
 }
 

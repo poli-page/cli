@@ -9,6 +9,7 @@ import { createProjectSyncer } from '../src/project-sync.js';
 import {
 	INLINE_SYNC_MAX_BYTES,
 	patchDraft,
+	putStagedFile,
 	stageFiles,
 	type StagedFile,
 } from '../src/staged-upload.js';
@@ -193,5 +194,34 @@ describe('a sync past the inline cap', () => {
 		expect(draft.files.get('assets/images/photo.png')!.equals(photo)).toBe(true);
 		// The next sync has nothing to send.
 		expect((await syncer.sync()).changed).toBe(false);
+	});
+});
+
+describe('putStagedFile', () => {
+	const file = { path: 'a.png', url: 'https://uploads.example/secret', headers: {} };
+
+	it.each([
+		[500, true],
+		[503, true],
+		[429, true],
+		[400, false],
+	])('HTTP %i is retryable: %s, and the URL is never quoted', async (status, retryable) => {
+		const fetchFn = vi.fn(async () => new Response('', { status }));
+
+		const err = await putStagedFile(file, Buffer.from('x'), fetchFn).catch((e) => e);
+
+		expect(err).toMatchObject({ retryable });
+		expect(err.message).not.toContain('secret');
+	});
+
+	it('a failed request is retryable', async () => {
+		const fetchFn = vi.fn(async () => {
+			throw new TypeError('fetch failed: https://uploads.example/secret');
+		});
+
+		const err = await putStagedFile(file, Buffer.from('x'), fetchFn).catch((e) => e);
+
+		expect(err).toMatchObject({ retryable: true });
+		expect(err.message).not.toContain('secret');
 	});
 });
