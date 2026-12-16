@@ -216,7 +216,7 @@ poli clone acme/invoices              # writes ./invoices
 poli clone acme/invoices my-invoices  # writes ./my-invoices
 ```
 
-- The target must not exist, or be an empty directory (dot files such as `.git` are allowed). A symbolic link is refused.
+- The target must not exist, or be an empty directory (dot files such as `.git` are allowed). A symbolic link is refused. A dot file the draft has too, such as `.gitignore`, is never replaced: the clone stops before it writes any file (exit `2`).
 - The target must not be inside a Poli Page project: when its parent folder, or any folder above it, holds a `poli-page.json`, the clone is refused (exit `2`) rather than nesting one project in another. When that project, or the target folder itself, already is a clone of `<org>/<project>`, it says so: run `poli sync` there instead.
 - It needs `poli login` and edit access to the project: a project you can only view exits `5`; one that does not exist or that you cannot see exits `2`.
 - Every path of the draft is checked before anything is written: a path outside the project file set, or one some systems cannot hold (`:`, a reserved name such as `con`, a name ending in `.` or a space), refuses the clone. A draft over 1000 files is refused too. Each file is streamed to disk and checked against its SHA-256, so a draft of any size the API allows clones without being held in memory.
