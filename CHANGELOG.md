@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-16
+
 ### Added
 - **`poli preview name@<environment>` previews a published template as HTML, free.** It sends the body of an environment render to `POST /v1/preview` (poli-page/poli-page#2657) and writes the preview-mode HTML to `output/<name>/<format-orientation>/<name>.preview.html`, or `-o`, with the Content-Security-Policy meta of `poli documents preview`, then opens it (`--no-open` to skip). Nothing is stored or counted, in any environment. `-d, --data` replaces the mock; `--json` (or a pipe) prints `{ template, environment, html, totalPages }` and writes nothing. It takes a session or an API key (the key's own environment only, refused before any call). The draft has no preview: `poli preview name` exits `2` and points to `poli render name` and `poli dev`. The API errors and the `PUBLISH_IN_PROGRESS` retry are those of `poli render name@<environment>`.
 - **The project's text files are synchronised** (ADR-020): `.gitignore`, `.prettierrc*`, `.prettierignore`, `.editorconfig` at the root, `*.md` outside `templates/`, `partials/` and `assets/`, `*.txt` and `*.json` at the root and under `docs/`, in `poli link`, `poli dev`, `poli sync`, `poli publish` and `poli clone` (which lists the draft with `?include=extra`). Names with `credential`, `secret` or `service-account`, `*.key.json`, and dot folders (such as `.cache/`) outside `templates/`, `partials/` and `assets/` are never sent. (#107)
