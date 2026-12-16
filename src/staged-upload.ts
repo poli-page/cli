@@ -43,8 +43,19 @@ export const INLINE_PUBLISH_MAX_BYTES = 5 * 1024 * 1024;
 const ENTRY_OVERHEAD_BYTES = 200;
 
 /** A staged file that could not be sent. Names the path, never the URL. Exits 3. */
+/**
+ * A staged file that could not be sent. `retryable` only when the request
+ * itself failed (the network): a sync backs off and tries again; a storage
+ * refusal is not retried.
+ */
 export class UploadError extends Error {
 	readonly exitCode = ExitCode.NETWORK_OR_API_ERROR;
+	constructor(
+		message: string,
+		readonly retryable = false
+	) {
+		super(message);
+	}
 }
 
 /** A file to stage: its declaration, and its bytes. */
@@ -88,7 +99,8 @@ export async function putStagedFile(
 	} catch {
 		// The error may quote the URL: never pass it on.
 		throw new UploadError(
-			`Could not upload ${JSON.stringify(oneLine(file.path))}: the request failed.`
+			`Could not upload ${JSON.stringify(oneLine(file.path))}: the request failed.`,
+			true
 		);
 	}
 	await response.body?.cancel().catch(() => {});
@@ -142,22 +154,20 @@ export async function stageFiles(
 	}
 }
 
-/** An upload the API no longer takes (expired, closed, unknown, a file missing): prepared again, once. */
+/** An upload the API no longer takes (expired, or superseded): prepared again, once. */
 function isStaleUpload(err: unknown): boolean {
 	return (
 		err instanceof ApiError &&
-		err.code.startsWith('UPLOAD_') &&
-		err.code !== 'UPLOAD_IN_PROGRESS' &&
-		err.code !== 'UPLOAD_CHECKSUM_MISMATCH'
+		(err.code === 'UPLOAD_NOT_FOUND' || err.code === 'UPLOAD_NOT_OPEN')
 	);
 }
 
 /**
  * Stages, then commits. A commit refused for its upload (`UPLOAD_NOT_FOUND`,
- * `UPLOAD_NOT_OPEN`, `UPLOAD_FILE_MISSING`) starts again from the prepare,
- * once. `UPLOAD_IN_PROGRESS` (a commit of this caller still runs) and
- * `UPLOAD_CHECKSUM_MISMATCH` (a file changed on disk meanwhile) go to the
- * caller: running the command again is the fix.
+ * `UPLOAD_NOT_OPEN`) starts again from the prepare, once. Every other
+ * refusal (`UPLOAD_IN_PROGRESS`: a commit of this caller still runs;
+ * `UPLOAD_FILE_MISSING`, `UPLOAD_CHECKSUM_MISMATCH`: storage does not hold
+ * what was declared) goes to the caller: running the command again is the fix.
  */
 export async function stageAndCommit<T>(
 	stage: () => Promise<PreparedUpload>,

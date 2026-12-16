@@ -20,12 +20,7 @@ import {
 	projectFileEncoding,
 } from './project-files.js';
 import { readSyncableFiles, type SyncableFiles } from './project-sync.js';
-import {
-	assertSafeRelativePath,
-	resolveInside,
-	resolveWritable,
-	safeWriteFile,
-} from './security/paths.js';
+import { resolveInside, resolveWritable, safeWriteFile } from './security/paths.js';
 import { hashContent } from './sync-engine.js';
 
 /** A draft file that could not be downloaded as listed. Names the path, never the URL. */
@@ -144,7 +139,10 @@ async function downloadVerified(
 	try {
 		fresh = (await relist()).find((f) => f.path === file.path);
 	} catch {
-		throw downloadError(file.path, 'access was refused and the draft could not be listed again');
+		throw downloadError(
+			file.path,
+			'access was refused and the draft could not be listed again'
+		);
 	}
 	if (!fresh) throw downloadError(file.path, 'it is no longer in the draft');
 	if (fresh.sha256 !== file.sha256 || fresh.size !== file.size) {
@@ -189,7 +187,7 @@ export async function downloadDraftFileTo(
 	try {
 		await downloadVerified(file, relist, fetchFn, async (chunk) => {
 			text?.update(Buffer.from(decoder.decode(chunk, { stream: true })));
-			await handle.write(chunk);
+			await handle.writeFile(chunk); // writes the whole chunk, at the current position
 		});
 		text?.update(Buffer.from(decoder.decode()));
 		await handle.close();
@@ -217,15 +215,8 @@ export function checkDraftListing(files: DraftFile[]): void {
 	const seen = new Set<string>();
 	const folders = new Set<string>();
 	for (const { path } of files) {
-		let safe = isAcceptedProjectPath(path) && isPortableProjectPath(path);
-		if (safe) {
-			try {
-				assertSafeRelativePath(path);
-			} catch {
-				safe = false;
-			}
-		}
-		if (!safe) {
+		// What a sync may send, a clone may write: `resolveWritable` keeps each write inside the folder.
+		if (!isAcceptedProjectPath(path) || !isPortableProjectPath(path)) {
 			throw new DraftListingError(
 				`The draft has a file this CLI will not write: ${quote(path)}. Rename it in the editor, then clone again.`
 			);
@@ -275,7 +266,10 @@ export async function downloadDraftTo(
 		while (failure === null && next < files.length) {
 			const file = files[next++]!;
 			try {
-				hashes.set(file.path, await downloadDraftFileTo(file, await target(file.path), relist, fetchFn));
+				hashes.set(
+					file.path,
+					await downloadDraftFileTo(file, await target(file.path), relist, fetchFn)
+				);
 			} catch (error) {
 				failure ??= { error };
 			}

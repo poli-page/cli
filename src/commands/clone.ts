@@ -270,8 +270,17 @@ export async function executeClone(options: CloneOptions): Promise<CloneResult> 
 	const written = new Written();
 	let linking = false;
 	try {
-		if (!(await checkTarget(dir, label, orgSlug, projectSlug))) await written.createRoot(dir, label);
-		for (const file of files) await resolveWritable(dir, file.path);
+		const existed = await checkTarget(dir, label, orgSlug, projectSlug);
+		if (!existed) await written.createRoot(dir, label);
+		for (const file of files) {
+			const target = await resolveWritable(dir, file.path);
+			// An existing directory may hold dot files the draft has too (`.gitignore`): never replace them.
+			if (existed && (await lstat(target).catch(() => null))) {
+				throw new UsageError(
+					`"${label}" already has ${file.path}, which the draft has too. Move it away, or clone into an empty directory.`
+				);
+			}
+		}
 		const hashes = await downloadDraftTo(
 			files.filter((f) => f !== manifestFile),
 			(path) => written.place(dir, path),

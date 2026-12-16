@@ -10,6 +10,7 @@ import { oneLine, shouldEmitJson } from '../output.js';
 import {
 	createProjectSyncer,
 	readSyncableFiles,
+	SYNC_MAX_NETWORK_ATTEMPTS,
 	SyncConflictError,
 	UnresolvedConflictsError,
 	type NotSynchronised,
@@ -31,12 +32,6 @@ export interface SyncOptions {
 	signal?: AbortSignal;
 }
 
-/**
- * Network attempts per sync request: 1 + 2 + 4 + 8 = 15 s of backoff, then
- * `poli sync` exits 3, so a script or a CI job does not hang on a network
- * that is down.
- */
-export const SYNC_MAX_NETWORK_ATTEMPTS = 5;
 
 export interface SyncResult {
 	/** Files sent to the draft (added, modified or deleted). */

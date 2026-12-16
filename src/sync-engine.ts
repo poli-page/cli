@@ -6,6 +6,7 @@ import {
 	type PatchFilesResult,
 } from './api-client.js';
 import { ExitCode } from './exit-codes.js';
+import { UploadError } from './staged-upload.js';
 
 /** SHA-256 of the file's bytes: a `base64` entry is decoded first, so the hash matches the server's. */
 export function hashContent(entry: Pick<ProjectFileEntry, 'encoding' | 'content'>): string {
@@ -59,8 +60,8 @@ export async function syncWithRetry(
 				await sleep(MIGRATING_RETRY_DELAY_MS);
 				continue;
 			}
-			if (err instanceof ApiError) {
-				// Any other typed API error is non-retryable — surface to caller.
+			// Any other typed API error, or an upload storage refused, is not retried.
+			if (err instanceof ApiError || (err instanceof UploadError && !err.retryable)) {
 				throw err;
 			}
 			// Treat anything else (TypeError fetch failed, ECONNRESET, …) as transient

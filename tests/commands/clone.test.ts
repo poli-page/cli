@@ -202,9 +202,9 @@ describe('poli clone', () => {
 
 		const dir = join(cwd, 'work', 'copy');
 		expect(result.dir).toBe(dir);
-		expect(JSON.parse(await readFile(join(dir, 'poli-page.json'), 'utf-8')).cloud.projectId).toBe(
-			PROJECT.id
-		);
+		expect(
+			JSON.parse(await readFile(join(dir, 'poli-page.json'), 'utf-8')).cloud.projectId
+		).toBe(PROJECT.id);
 		await expect(lstat(join(cwd, 'invoices'))).rejects.toThrow();
 	});
 
@@ -217,6 +217,30 @@ describe('poli clone', () => {
 
 		expect(await readFile(join(dir, '.gitignore'), 'utf-8')).toBe('output/\n');
 		expect(await readFile(join(dir, 'tailwind.css'), 'utf-8')).toContain('tailwindcss');
+	});
+
+	it("writes the project's text files, dot files included", async () => {
+		await clone({
+			...baseDraft(),
+			'.gitignore': Buffer.from('output/\n'),
+			'docs/Release notes.md': Buffer.from('# Notes\n'),
+		});
+
+		const dir = join(cwd, 'invoices');
+		expect(await readFile(join(dir, '.gitignore'), 'utf-8')).toBe('output/\n');
+		expect(await readFile(join(dir, 'docs', 'Release notes.md'), 'utf-8')).toBe('# Notes\n');
+	});
+
+	it('refuses to replace a dot file the draft has too, and keeps it', async () => {
+		const dir = join(cwd, 'invoices');
+		await mkdir(dir);
+		await writeFile(join(dir, '.gitignore'), 'mine\n');
+
+		const err = await failure(clone({ ...baseDraft(), '.gitignore': Buffer.from('theirs\n') }));
+
+		expect(err.message).toContain('already has .gitignore');
+		expect(await readdir(dir)).toEqual(['.gitignore']);
+		expect(await readFile(join(dir, '.gitignore'), 'utf-8')).toBe('mine\n');
 	});
 
 	it('refuses a non-empty dir and changes nothing', async () => {
@@ -320,7 +344,9 @@ describe('poli clone', () => {
 
 			const { err } = await refusal();
 
-			expect(err.message).toContain(`${join(cwd, 'invoices')} is already a clone of acme/invoices`);
+			expect(err.message).toContain(
+				`${join(cwd, 'invoices')} is already a clone of acme/invoices`
+			);
 		});
 
 		it('counts an unreadable manifest as another project', async () => {
@@ -333,7 +359,14 @@ describe('poli clone', () => {
 	});
 
 	it('refuses a malformed target', async () => {
-		for (const target of ['invoices', 'acme/', '/invoices', 'acme/invoices/x', 'acme/../x', 'Acme Corp/x']) {
+		for (const target of [
+			'invoices',
+			'acme/',
+			'/invoices',
+			'acme/invoices/x',
+			'acme/../x',
+			'Acme Corp/x',
+		]) {
 			const err = await failure(clone(baseDraft(), { target }));
 			expect(errorToExitCode(err), target).toBe(2);
 		}
@@ -353,18 +386,21 @@ describe('poli clone', () => {
 		expect(await readdir(cwd)).toEqual([]);
 	});
 
-	it.each(['../x.html', '/abs.html', 'templates\\a\\a.html', 'templates/./a/a.html', 'notes/x.txt'])(
-		'refuses a hostile path and leaves nothing (%s)',
-		async (hostile) => {
-			const draft = { ...baseDraft(), [hostile]: Buffer.from('<p>x</p>') };
-			const err = await failure(clone(draft));
+	it.each([
+		'../x.html',
+		'/abs.html',
+		'templates\\a\\a.html',
+		'templates/./a/a.html',
+		'notes/x.txt',
+	])('refuses a hostile path and leaves nothing (%s)', async (hostile) => {
+		const draft = { ...baseDraft(), [hostile]: Buffer.from('<p>x</p>') };
+		const err = await failure(clone(draft));
 
-			expect(errorToExitCode(err)).not.toBe(0);
-			expect(err.message).toContain(JSON.stringify(hostile));
-			expect(await readdir(cwd)).toEqual([]);
-			await expect(lstat(join(cwd, '..', 'x.html'))).rejects.toThrow();
-		}
-	);
+		expect(errorToExitCode(err)).not.toBe(0);
+		expect(err.message).toContain(JSON.stringify(hostile));
+		expect(await readdir(cwd)).toEqual([]);
+		await expect(lstat(join(cwd, '..', 'x.html'))).rejects.toThrow();
+	});
 
 	it.each([
 		['a non-portable name', { 'partials/con.html': Buffer.from('x') }],
@@ -399,7 +435,7 @@ describe('poli clone', () => {
 		expect(await readdir(cwd)).toEqual([]);
 	});
 
-	it('clones a draft past the old 20 MiB ceiling, streaming each file to disk', async () => {
+	it('clones a draft past the old 20 MiB ceiling', async () => {
 		const draft = baseDraft();
 		const fonts = [1, 2, 3].map((i) => Buffer.alloc(9 * 1024 * 1024, i));
 		fonts.forEach((bytes, i) => (draft[`assets/fonts/f${i}.woff2`] = bytes));
@@ -410,7 +446,11 @@ describe('poli clone', () => {
 		expect(result.files).toBe(Object.keys(draft).length);
 		for (const [i, bytes] of fonts.entries()) {
 			// `equals`: a deep comparison of 9 MiB would take seconds.
-			expect((await readFile(join(cwd, 'invoices', 'assets', 'fonts', `f${i}.woff2`))).equals(bytes)).toBe(true);
+			expect(
+				(await readFile(join(cwd, 'invoices', 'assets', 'fonts', `f${i}.woff2`))).equals(
+					bytes
+				)
+			).toBe(true);
 		}
 		expect(await readFile(join(cwd, 'invoices', 'docs', 'notes.md'), 'utf-8')).toBe('# notes');
 		// No temporary file is left beside them.

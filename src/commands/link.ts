@@ -4,8 +4,11 @@ import { parseManifestWithoutCloud } from '../manifest.schema.js';
 import { getSessionToken, readCredentials, storedSessionToken } from '../credentials.js';
 import { ApiError, createApiClient, type ApiClient, type ProjectAccess } from '../api-client.js';
 import { collectProjectPayload } from '../project-loader.js';
-import { createProjectSyncer, listProjectFiles } from '../project-sync.js';
-import { SYNC_MAX_NETWORK_ATTEMPTS } from './sync.js';
+import {
+	createProjectSyncer,
+	listProjectFiles,
+	SYNC_MAX_NETWORK_ATTEMPTS,
+} from '../project-sync.js';
 import {
 	confirmExistingProjectPrompt,
 	forgetLink,

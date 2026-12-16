@@ -1,12 +1,7 @@
 import { constants, type Stats } from 'node:fs';
 import { lstat, open, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import {
-	ApiError,
-	DraftConflictError,
-	type ApiClient,
-	type PatchFilesBody,
-} from './api-client.js';
+import { ApiError, DraftConflictError, type ApiClient, type PatchFilesBody } from './api-client.js';
 import type { CloudContext } from './cloud-context.js';
 import { MANIFEST_FILENAME } from './constants.js';
 import {
@@ -136,6 +131,13 @@ async function lstatIfExists(path: string): Promise<Stats | null> {
 const RULED_ROOTS = new Set(['templates', 'partials', 'assets']);
 
 /**
+ * Network attempts per sync request of `poli sync` and `poli link`:
+ * 1 + 2 + 4 + 8 = 15 s of backoff, then exit 3, so a script or a CI job
+ * does not hang on a network that is down.
+ */
+export const SYNC_MAX_NETWORK_ATTEMPTS = 5;
+
+/**
  * List the project file set (`project-files.ts`) with each file's size,
  * reading no file but `.gitignore`. The whole folder is walked, except the
  * directories of `IGNORED_DIRECTORY_NAMES`, a dot directory outside
@@ -167,8 +169,10 @@ export async function listProjectFiles(cwd: string): Promise<ProjectFileList> {
 				if (!outsideSet && !ignores(path, true)) await walk(path);
 			} else if (stats?.isFile()) {
 				if (shouldIgnoreProjectPath(path)) {
-					if (isImageFolderPath(path) && !isJunkProjectPath(path)) warnNotAnImage(cwd, path);
-				} else if (ignores(path, false)) {
+					if (isImageFolderPath(path) && !isJunkProjectPath(path))
+						warnNotAnImage(cwd, path);
+				} else if (path !== MANIFEST_FILENAME && ignores(path, false)) {
+					// The manifest is the project itself: `.gitignore` never leaves it out.
 					skip({ path, reason: 'ignored' });
 				} else if (stats.size > MAX_PROJECT_FILE_BYTES) {
 					skip({ path, reason: 'too-large' });
@@ -227,7 +231,10 @@ export interface ProjectFiles {
  * The wire content of a listed file's bytes (`null`: it grew past the cap
  * since the listing), or why the file is left out.
  */
-function wireContent(path: string, bytes: Buffer | null): { content: string } | { reason: SkipReason } {
+function wireContent(
+	path: string,
+	bytes: Buffer | null
+): { content: string } | { reason: SkipReason } {
 	if (bytes === null) return { reason: 'too-large' };
 	if (projectFileEncoding(path) === 'base64') return { content: bytes.toString('base64') };
 	const text = isExtraPath(path) ? decodeUtf8Strict(bytes) : bytes.toString('utf-8');
@@ -601,7 +608,8 @@ export function createProjectSyncer(options: ProjectSyncerOptions): ProjectSynce
 		const result = await syncWithRetry({
 			syncFn: () =>
 				patchDraft(
-					(files) => client.prepareDraftUpload(ctx.session, ctx.orgId, ctx.projectId, files),
+					(files) =>
+						client.prepareDraftUpload(ctx.session, ctx.orgId, ctx.projectId, files),
 					(staged) => client.patchFiles(ctx.session, ctx.orgId, ctx.projectId, staged),
 					body
 				),

@@ -128,27 +128,30 @@ describe('patchDraft', () => {
 		});
 	});
 
-	it('leaves UPLOAD_IN_PROGRESS to the caller', async () => {
-		const body: PatchFilesBody = {
-			added: [
-				{
-					path: 'docs/big.md',
-					encoding: 'utf8',
-					content: 'x'.repeat(INLINE_SYNC_MAX_BYTES),
-				},
-			],
-			modified: [],
-			deleted: [],
-		};
-		const prepare = vi.fn(async (files: { path: string }[]) => prepared('u1', files));
-		const patch = async () => {
-			throw new ApiError('UPLOAD_IN_PROGRESS', 409, 'busy');
-		};
-		await expect(patchDraft(prepare, patch, body, async () => 'ok')).rejects.toMatchObject({
-			code: 'UPLOAD_IN_PROGRESS',
-		});
-		expect(prepare).toHaveBeenCalledTimes(1);
-	});
+	it.each(['UPLOAD_IN_PROGRESS', 'UPLOAD_FILE_MISSING'])(
+		'leaves %s to the caller',
+		async (code) => {
+			const body: PatchFilesBody = {
+				added: [
+					{
+						path: 'docs/big.md',
+						encoding: 'utf8',
+						content: 'x'.repeat(INLINE_SYNC_MAX_BYTES),
+					},
+				],
+				modified: [],
+				deleted: [],
+			};
+			const prepare = vi.fn(async (files: { path: string }[]) => prepared('u1', files));
+			const patch = async () => {
+				throw new ApiError(code, 409, 'refused');
+			};
+			await expect(patchDraft(prepare, patch, body, async () => 'ok')).rejects.toMatchObject({
+				code,
+			});
+			expect(prepare).toHaveBeenCalledTimes(1);
+		}
+	);
 });
 
 describe('a sync past the inline cap', () => {
