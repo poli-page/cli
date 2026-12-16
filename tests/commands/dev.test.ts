@@ -22,7 +22,7 @@ import { readManifest, writeManifest } from '../../src/manifest.js';
 import { setupTemplate } from '../helpers/setup-template.js';
 import { stubHome } from '../helpers/fake-home.js';
 import { createFakeApiClient } from '../helpers/fake-api-client.js';
-import { plantImagesOverTotalLimit } from '../helpers/over-limit-project.js';
+import { plantFilesOverLimit } from '../helpers/over-limit-project.js';
 import {
 	createFakeDraft,
 	mirrorFolder,
@@ -504,11 +504,11 @@ describe('poli dev', () => {
 		});
 
 		it('refuses a project over the file limits before any request or server', async () => {
-			await plantImagesOverTotalLimit(projectDir);
+			await plantFilesOverLimit(projectDir);
 			const onEvent = vi.fn();
 			await expect(
 				start(undefined, { apiClient: createFakeApiClient({}), onEvent })
-			).rejects.toMatchObject({ exitCode: 2, message: expect.stringMatching(/add up to more than 5\.0 MiB/) });
+			).rejects.toMatchObject({ exitCode: 2, message: expect.stringMatching(/more than 1000 files/) });
 			expect(onEvent).not.toHaveBeenCalled();
 		});
 

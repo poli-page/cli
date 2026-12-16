@@ -7,14 +7,12 @@ import {
 	createProjectSyncer,
 	listProjectFiles,
 	readAllProjectFiles,
-	PROJECT_FILE_MAX_BYTES,
 	PROJECT_MAX_FILES,
-	PROJECT_MAX_TOTAL_BYTES,
 } from '../src/project-sync.js';
+import { MAX_PROJECT_FILE_BYTES as PROJECT_FILE_MAX_BYTES } from '../src/project-files.js';
 import { ExitCode, errorToExitCode } from '../src/exit-codes.js';
 import type { PatchFilesBody } from '../src/api-client.js';
 import { createFakeApiClient } from './helpers/fake-api-client.js';
-import { plantImagesOverTotalLimit } from './helpers/over-limit-project.js';
 
 // Pass-through spies: the real filesystem answers, the test sees every call.
 vi.mock('node:fs/promises', async (importOriginal) => {
@@ -64,8 +62,9 @@ describe('project file set walk and limits', () => {
 		await writeFile(join(dir, 'assets', 'fonts', 'inter.ttf'), Buffer.from([0, 1]));
 		await writeFile(join(dir, 'assets', 'fonts', 'readme.txt'), 'x');
 
-		const files = await readAllProjectFiles(dir);
+		const files = (await readAllProjectFiles(dir)).contents;
 		expect(Object.fromEntries(files)).toEqual({
+			'README.md': '# notes',
 			'assets/fonts/inter.ttf': Buffer.from([0, 1]).toString('base64'),
 			'assets/images/logo.png': Buffer.from([0x89, 0x50, 0xff]).toString('base64'),
 			'partials/header.html': '<header/>',
@@ -75,13 +74,15 @@ describe('project file set walk and limits', () => {
 		});
 	});
 
-	it('never lists node_modules, .git or a folder outside the project roots', async () => {
+	it('never lists node_modules, .git, output, dist, a dot folder or a folder .gitignore ignores', async () => {
+		await writeFile(join(dir, '.gitignore'), 'drafts/\n');
 		for (const ignored of [
 			'node_modules/pkg',
 			'.git/objects',
+			'.cache/x',
 			'output/invoice',
 			'dist',
-			'docs',
+			'drafts',
 			'templates/invoice/node_modules/pkg',
 			'assets/images/.git',
 		]) {
@@ -98,9 +99,9 @@ describe('project file set walk and limits', () => {
 			expect(path.split(/[\\/]/)).not.toContain('.git');
 			expect(path.split(/[\\/]/)).not.toContain('output');
 			expect(path.split(/[\\/]/)).not.toContain('dist');
-			expect(path.split(/[\\/]/)).not.toContain('docs');
+			expect(path.split(/[\\/]/)).not.toContain('drafts');
+			expect(path.split(/[\\/]/)).not.toContain('.cache');
 		}
-		expect(listed).not.toContain(dir);
 	});
 
 	it('neither lists nor follows a symlinked project folder or file', async () => {
@@ -115,7 +116,7 @@ describe('project file set walk and limits', () => {
 			await rm(join(dir, 'tailwind.css'));
 			await symlink(join(outside, 'secret.html'), join(dir, 'tailwind.css'));
 
-			const files = await readAllProjectFiles(dir);
+			const files = (await readAllProjectFiles(dir)).contents;
 
 			expect([...files.keys()].sort()).toEqual([
 				'partials/header.html',
@@ -129,44 +130,31 @@ describe('project file set walk and limits', () => {
 		}
 	});
 
-	it('refuses a file over the per-file limit from its stat, without reading it', async () => {
+	it('leaves out a file over the per-file limit from its stat, without reading it', async () => {
 		const huge = join(dir, 'assets', 'images', 'huge.png');
 		await writeFile(huge, '');
 		await truncate(huge, PROJECT_FILE_MAX_BYTES + 1);
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
-		const err = await readAllProjectFiles(dir).catch((e) => e);
+		const { contents, skipped } = await readAllProjectFiles(dir);
 
-		expect(err.message).toContain('assets/images/huge.png');
-		expect(err.message).toContain('4.0 MiB');
-		expect(errorToExitCode(err)).toBe(ExitCode.INVALID_USAGE);
-		expect(openSpy).not.toHaveBeenCalled();
-		expect(readFileSpy).not.toHaveBeenCalled();
+		expect(contents.has('assets/images/huge.png')).toBe(false);
+		expect(skipped).toEqual([{ path: 'assets/images/huge.png', reason: 'too-large' }]);
+		expect(warn.mock.calls.flat().join('\n')).toMatch(/assets\/images\/huge\.png .*over 10 MiB/);
+		expect(pathsOf(openSpy)).not.toContain(huge);
+		warn.mockRestore();
 	});
 
-	it('accepts a file of exactly the per-file limit', async () => {
+	it('lists a file of exactly the per-file limit', async () => {
 		const big = join(dir, 'assets', 'images', 'big.png');
 		await writeFile(big, '');
 		await truncate(big, PROJECT_FILE_MAX_BYTES);
 
-		const files = await listProjectFiles(dir);
+		const { files, skipped } = await listProjectFiles(dir);
 		expect(files.find((f) => f.path === 'assets/images/big.png')?.size).toBe(
 			PROJECT_FILE_MAX_BYTES
 		);
-	});
-
-	it('refuses a project whose files add up to more than the total limit, reading none', async () => {
-		const third = Math.ceil(PROJECT_MAX_TOTAL_BYTES / 3);
-		for (const name of ['a.png', 'b.png', 'c.png']) {
-			await writeFile(join(dir, 'assets', 'images', name), '');
-			await truncate(join(dir, 'assets', 'images', name), third);
-		}
-
-		const err = await readAllProjectFiles(dir).catch((e) => e);
-
-		expect(err.message).toMatch(/add up to more than 5\.0 MiB/);
-		expect(err.message).toContain('assets/images/c.png');
-		expect(errorToExitCode(err)).toBe(ExitCode.INVALID_USAGE);
-		expect(openSpy).not.toHaveBeenCalled();
+		expect(skipped).toEqual([]);
 	});
 
 	it(`refuses a project of more than ${PROJECT_MAX_FILES} files, reading none`, async () => {
@@ -195,7 +183,7 @@ describe('project file set walk and limits', () => {
 			)
 		);
 
-		expect(await listProjectFiles(dir)).toHaveLength(PROJECT_MAX_FILES);
+		expect((await listProjectFiles(dir)).files).toHaveLength(PROJECT_MAX_FILES);
 	});
 
 	it('sends nothing, not even the files within the limits, once a sync passes one', async () => {
@@ -210,7 +198,11 @@ describe('project file set walk and limits', () => {
 		const syncer = createProjectSyncer({ cwd: dir, client, ctx, homeDir: join(dir, '.home') });
 
 		await writeFile(join(dir, 'tailwind.css'), 'body{color:red}');
-		await plantImagesOverTotalLimit(dir);
+		const icons = join(dir, 'assets', 'icons');
+		await mkdir(icons);
+		await Promise.all(
+			Array.from({ length: PROJECT_MAX_FILES }, (_, i) => writeFile(join(icons, `i${i}.svg`), '<svg/>'))
+		);
 
 		// No base yet: the limits fail before the reconciliation lists the draft.
 		await expect(syncer.start()).rejects.toMatchObject({ exitCode: ExitCode.INVALID_USAGE });
@@ -242,7 +234,7 @@ describe('project file set walk and limits', () => {
 		}
 	});
 
-	it('refuses a file that grew past the limit after the listing', async () => {
+	it('leaves out a file that grew past the limit after the listing', async () => {
 		const grown = join(dir, 'assets', 'images', 'grown.png');
 		await writeFile(grown, '');
 		await truncate(grown, PROJECT_FILE_MAX_BYTES + 1);
@@ -252,33 +244,13 @@ describe('project file set walk and limits', () => {
 			if (String(path) === grown) Object.defineProperty(stats, 'size', { value: 1 });
 			return stats;
 		});
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 		try {
-			const err = await readAllProjectFiles(dir).catch((e) => e);
-			expect(err.message).toContain('assets/images/grown.png');
-			expect(errorToExitCode(err)).toBe(ExitCode.INVALID_USAGE);
+			const { contents, skipped } = await readAllProjectFiles(dir);
+			expect(contents.has('assets/images/grown.png')).toBe(false);
+			expect(skipped).toEqual([{ path: 'assets/images/grown.png', reason: 'too-large' }]);
 		} finally {
-			lstatSpy.mockReset();
-			lstatSpy.mockImplementation(actual.lstat as never);
-		}
-	});
-
-	it('refuses files that add up past the total limit by the time they are read', async () => {
-		await plantImagesOverTotalLimit(dir);
-		const images = join(dir, 'assets', 'images');
-		const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
-		// The listing saw them small; they grew since.
-		lstatSpy.mockImplementation(async (path, ...rest) => {
-			const stats = await actual.lstat(path, ...(rest as []));
-			if (String(path).startsWith(images) && stats.isFile()) {
-				Object.defineProperty(stats, 'size', { value: 1 });
-			}
-			return stats;
-		});
-		try {
-			const err = await readAllProjectFiles(dir).catch((e) => e);
-			expect(err.message).toContain('add up to more than');
-			expect(errorToExitCode(err)).toBe(ExitCode.INVALID_USAGE);
-		} finally {
+			warn.mockRestore();
 			lstatSpy.mockReset();
 			lstatSpy.mockImplementation(actual.lstat as never);
 		}
@@ -287,7 +259,6 @@ describe('project file set walk and limits', () => {
 	it('reads no more than the per-file limit of a file that grew after it was opened', async () => {
 		const grown = join(dir, 'assets', 'images', 'grown.png');
 		await writeFile(grown, '');
-		// One byte over: only the per-file cap can refuse it, the total stays under its limit.
 		await truncate(grown, PROJECT_FILE_MAX_BYTES + 1);
 		const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
 		// Both the listing and the open file's stat saw it small.
@@ -308,14 +279,12 @@ describe('project file set walk and limits', () => {
 			}
 			return handle;
 		});
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 		try {
-			const err = await readAllProjectFiles(dir).catch((e) => e);
-			expect(err.message).toMatch(
-				/^assets\/images\/grown\.png is over 4\.0 MiB, the most a project file may be \(it grew while it was read\)/
-			);
-			expect(err.message).not.toMatch(/add up to/);
-			expect(errorToExitCode(err)).toBe(ExitCode.INVALID_USAGE);
+			const { skipped } = await readAllProjectFiles(dir);
+			expect(skipped).toEqual([{ path: 'assets/images/grown.png', reason: 'too-large' }]);
 		} finally {
+			warn.mockRestore();
 			lstatSpy.mockReset();
 			lstatSpy.mockImplementation(actual.lstat as never);
 			openSpy.mockReset();

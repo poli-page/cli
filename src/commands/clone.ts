@@ -8,9 +8,9 @@ import { getSessionToken } from '../credentials.js';
 import { forgetBases, writeBases, type DraftBase } from '../draft-bases.js';
 import {
 	checkDraftListing,
-	downloadDraft,
+	downloadDraftFile,
+	downloadDraftTo,
 	DraftListingError,
-	localHashOf,
 	sha256Hex,
 } from '../draft-files.js';
 import { errorToExitCode, ExitCode, UsageError } from '../exit-codes.js';
@@ -182,14 +182,28 @@ class Written {
 		this.root = parent ?? dir;
 	}
 
-	async write(dir: string, path: string, data: string | Uint8Array): Promise<void> {
+	/**
+	 * The absolute path `path` is written at, its folders created (and
+	 * recorded) first; the file is recorded too, so a failure removes it
+	 * whether it was written or not.
+	 */
+	async place(dir: string, path: string): Promise<string> {
+		const target = await resolveWritable(dir, path);
 		const segments = path.split('/');
 		for (let i = 1; i < segments.length; i++) {
 			const folder = join(dir, ...segments.slice(0, i));
-			if (!(await lstat(folder).catch(() => null))) this.entries.push({ path: folder, folder: true });
+			if (!(await lstat(folder).catch(() => null))) {
+				this.entries.push({ path: folder, folder: true });
+				await mkdir(folder, { recursive: true });
+			}
 		}
+		this.entries.push({ path: target, folder: false });
+		return target;
+	}
+
+	async write(dir: string, path: string, data: string | Uint8Array): Promise<void> {
+		await this.place(dir, path);
 		await safeWriteFile(dir, path, data);
-		this.entries.push({ path: join(dir, path), folder: false });
 	}
 
 	/** `rm` and `rmdir` remove a symlink itself, never what it points to. */
@@ -209,9 +223,10 @@ class Written {
  * `poli clone <org>/<project> [dir]`: writes the project's cloud draft into
  * a new folder, linked to it, with a base per file, so `poli dev` syncs
  * without asking and without overwriting anyone's change. Every path and
- * byte comes from the server: all paths are checked and every file
- * downloaded and verified before the first write, and a failure removes
- * what the clone wrote.
+ * byte comes from the server: all paths are checked before the first
+ * write, each file is streamed to disk and verified before it is moved
+ * into place (ADR-020: nothing is held in memory), the manifest last, and
+ * a failure removes what the clone wrote.
  */
 export async function executeClone(options: CloneOptions): Promise<CloneResult> {
 	const { orgSlug, projectSlug } = parseTarget(options.target);
@@ -238,37 +253,37 @@ export async function executeClone(options: CloneOptions): Promise<CloneResult> 
 
 	const list = () => client.listDraftFiles(session, org.id, project.id);
 	const files = await list();
+	// One new listing at most, shared by every download that meets a `403`.
+	let relisted: Promise<typeof files> | undefined;
+	const relist = () => (relisted ??= list());
 	checkDraftListing(files);
 	if (!files.some((f) => f.path === MANIFEST_FILENAME)) {
 		throw new UsageError(
 			`The draft of "${orgSlug}/${projectSlug}" has no ${MANIFEST_FILENAME}: there is no project to clone.`
 		);
 	}
-	const bytes = await downloadDraft(files, list, options.fetchFn ?? fetch);
-
+	const fetchFn = options.fetchFn ?? fetch;
+	const manifestFile = files.find((f) => f.path === MANIFEST_FILENAME)!;
 	const cloud: CloudBlock = { orgSlug, orgId: org.id, projectSlug, projectId: project.id };
-	const manifest = linkedManifest(bytes.get(MANIFEST_FILENAME)!, cloud);
-	const bases: Record<string, DraftBase> = {};
-	for (const file of files) {
-		const local =
-			file.path === MANIFEST_FILENAME
-				? sha256Hex(manifest)
-				: localHashOf(file.path, bytes.get(file.path)!);
-		bases[file.path] = { server: file.sha256, local };
-	}
+	const manifest = linkedManifest(await downloadDraftFile(manifestFile, relist, fetchFn), cloud);
 
 	const written = new Written();
 	let linking = false;
 	try {
-		// Checked again: the downloads took time.
 		if (!(await checkTarget(dir, label, orgSlug, projectSlug))) await written.createRoot(dir, label);
 		for (const file of files) await resolveWritable(dir, file.path);
-		for (const file of files) {
-			if (file.path !== MANIFEST_FILENAME) {
-				await written.write(dir, file.path, bytes.get(file.path)!);
-			}
-		}
+		const hashes = await downloadDraftTo(
+			files.filter((f) => f !== manifestFile),
+			(path) => written.place(dir, path),
+			relist,
+			fetchFn
+		);
 		await written.write(dir, MANIFEST_FILENAME, manifest);
+		const bases: Record<string, DraftBase> = {};
+		for (const file of files) {
+			const local = file === manifestFile ? sha256Hex(manifest) : hashes.get(file.path)!;
+			bases[file.path] = { server: file.sha256, local };
+		}
 		linking = true;
 		await writeBases(dir, project.id, bases, options.homeDir);
 		await recordLink(dir, project.id, options.homeDir);

@@ -12,8 +12,10 @@ import {
 	readSyncableFiles,
 	SyncConflictError,
 	UnresolvedConflictsError,
+	type NotSynchronised,
 	type ProjectSyncOutcome,
 } from '../project-sync.js';
+import { UnsyncedReferenceError } from '../unsynced-references.js';
 
 export interface SyncOptions {
 	cwd: string;
@@ -41,6 +43,8 @@ export interface SyncResult {
 	synced: number;
 	/** Conflicts still open, sorted by path: their files were not synced. */
 	conflicts: Conflict[];
+	/** Files of the set left out (ADR-020), and the references to them, which exit 2. */
+	notSynchronised: NotSynchronised;
 }
 
 function quoted(paths: string[]): string {
@@ -125,7 +129,9 @@ export async function executeSync(options: SyncOptions): Promise<SyncResult> {
 		first = await attempt(() => syncer.sync());
 	}
 	const open = first.open;
-	if (flagged.length === 0) return { synced: synced.size, conflicts: open };
+	if (flagged.length === 0) {
+		return { synced: synced.size, conflicts: open, notSynchronised: syncer.notSynchronised() };
+	}
 
 	const atConflict = new Map(open.map((c) => [c.path, c]));
 	const unknown = flagged.filter((f) => !atConflict.has(f.path)).map((f) => f.path);
@@ -148,7 +154,11 @@ export async function executeSync(options: SyncOptions): Promise<SyncResult> {
 	// Sends the kept files, and reports any conflict still open: those not
 	// flagged, and a file that moved again since it was reported.
 	const { open: stillOpen } = await attempt(() => syncer.sync());
-	return { synced: synced.size, conflicts: stillOpen };
+	return {
+		synced: synced.size,
+		conflicts: stillOpen,
+		notSynchronised: syncer.notSynchronised(),
+	};
 }
 
 /**
@@ -219,7 +229,8 @@ export async function runSync(
 		});
 		if (shouldEmitJson(opts)) {
 			const conflicts = result.conflicts.map(({ path, remoteSha256 }) => ({ path, remoteSha256 }));
-			console.log(JSON.stringify({ synced: result.synced, conflicts }, null, 2));
+			const { skipped } = result.notSynchronised;
+			console.log(JSON.stringify({ synced: result.synced, conflicts, skipped }, null, 2));
 		} else if (result.synced > 0) {
 			console.log(chalk.green(`✓ Synced ${result.synced} file(s) to the cloud draft`));
 		} else if (result.conflicts.length === 0) {
@@ -228,6 +239,13 @@ export async function runSync(
 		if (result.conflicts.length > 0) {
 			console.error(chalk.yellow(new UnresolvedConflictsError(result.conflicts).message));
 			process.exitCode = ExitCode.CONFLICT;
+		}
+		// The rest is synced; the cloud render of these templates would miss a file.
+		const { references } = result.notSynchronised;
+		if (references.length > 0) {
+			const error = new UnsyncedReferenceError(references);
+			console.error(chalk.red(error.message));
+			process.exitCode ??= error.exitCode;
 		}
 	} catch (error) {
 		console.error(chalk.red(error instanceof Error ? error.message : 'Sync failed'));

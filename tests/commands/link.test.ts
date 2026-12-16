@@ -11,7 +11,8 @@ import { MANIFEST_FILENAME } from '../../src/constants.js';
 import { errorToExitCode } from '../../src/exit-codes.js';
 import { ApiError, type ApiClient } from '../../src/api-client.js';
 import { createFakeApiClient } from '../helpers/fake-api-client.js';
-import { plantImagesOverTotalLimit } from '../helpers/over-limit-project.js';
+import { plantFilesOverLimit } from '../helpers/over-limit-project.js';
+import { createFakeDraft } from '../helpers/fake-draft.js';
 
 function createMockApiClient(overrides: Partial<ApiClient> = {}): ApiClient {
 	return createFakeApiClient({
@@ -21,6 +22,8 @@ function createMockApiClient(overrides: Partial<ApiClient> = {}): ApiClient {
 		],
 		listProjects: async () => [],
 		createProject: async () => ({ id: '6fa459ea-ee8a-4ca4-894e-db77e160355e' }),
+		// The first sync of a created project.
+		...createFakeDraft().api,
 		...overrides,
 	});
 }
@@ -52,7 +55,7 @@ describe('poli link / unlink', () => {
 
 	describe('executeLink', () => {
 		it('refuses a project over the file limits before any request', async () => {
-			await plantImagesOverTotalLimit(projectDir);
+			await plantFilesOverLimit(projectDir);
 
 			const err = await executeLink({
 				cwd: projectDir,
@@ -61,7 +64,7 @@ describe('poli link / unlink', () => {
 				homeDir: fakeHome,
 			}).catch((e) => e);
 
-			expect(err.message).toMatch(/add up to more than 5\.0 MiB/);
+			expect(err.message).toMatch(/more than 1000 files/);
 			expect(errorToExitCode(err)).toBe(2);
 			const manifest = JSON.parse(await readFile(join(projectDir, MANIFEST_FILENAME), 'utf-8'));
 			expect(manifest.cloud).toBeUndefined();
@@ -691,19 +694,63 @@ describe('poli link / unlink', () => {
 				expect(await readBases(projectDir, EXISTING_ID, fakeHome)).toBeNull();
 			});
 
-			it('link of a new project forgets bases', async () => {
+			it('link of a new project forgets bases, then its first sync records the draft\'s', async () => {
 				await staleBases('6fa459ea-ee8a-4ca4-894e-db77e160355e');
+				const draft = createFakeDraft();
 
 				await executeLink({
 					cwd: projectDir,
 					orgSlug: 'acme-corp',
-					apiClient: createMockApiClient(),
+					apiClient: createMockApiClient(draft.api),
 					homeDir: fakeHome,
 				});
 
-				expect(
-					await readBases(projectDir, '6fa459ea-ee8a-4ca4-894e-db77e160355e', fakeHome)
-				).toBeNull();
+				// The stale base is gone: the sync sent the file as new, with base `null`.
+				expect(draft.bodies[0]!.added.find((e) => e.path === 'tailwind.css')?.baseSha256).toBeNull();
+				const bases = await readBases(projectDir, '6fa459ea-ee8a-4ca4-894e-db77e160355e', fakeHome);
+				expect(bases!['tailwind.css']!.server).not.toBe(HASH);
+				expect(Object.keys(bases!).sort()).toEqual([...draft.files.keys()].sort());
+			});
+
+			it('creates the project with the manifest, templates and tailwind.css, and syncs the rest', async () => {
+				await mkdir(join(projectDir, 'assets', 'images'), { recursive: true });
+				await writeFile(join(projectDir, 'assets', 'images', 'logo.png'), Buffer.from([0x89, 0x50]));
+				const draft = createFakeDraft();
+				const payloads: Array<Record<string, unknown>> = [];
+
+				const result = await executeLink({
+					cwd: projectDir,
+					orgSlug: 'acme-corp',
+					apiClient: createMockApiClient({
+						...draft.api,
+						createProject: async (_session, _orgId, payload) => {
+							payloads.push(payload);
+							return { id: '6fa459ea-ee8a-4ca4-894e-db77e160355e' };
+						},
+					}),
+					homeDir: fakeHome,
+				});
+
+				expect(result.syncError).toBeUndefined();
+				expect(payloads[0]).not.toHaveProperty('images');
+				expect(draft.files.get('assets/images/logo.png')).toEqual(Buffer.from([0x89, 0x50]));
+			});
+
+			it('keeps the link when the first sync fails, and reports it', async () => {
+				const result = await executeLink({
+					cwd: projectDir,
+					orgSlug: 'acme-corp',
+					apiClient: createMockApiClient({
+						listDraftFiles: async () => {
+							throw new ApiError('INTERNAL_ERROR', 500, 'boom');
+						},
+					}),
+					homeDir: fakeHome,
+				});
+
+				expect(result.created).toBe(true);
+				expect(result.syncError).toMatchObject({ code: 'INTERNAL_ERROR' });
+				expect((await readCloud()).projectId).toBe('6fa459ea-ee8a-4ca4-894e-db77e160355e');
 			});
 
 			it('link --project links that slug', async () => {

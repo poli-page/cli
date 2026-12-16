@@ -8,7 +8,8 @@ import {
 	isInIgnoredProjectDirectory,
 	readAllProjectFiles,
 } from './project-sync.js';
-import { toProjectFileEntries } from './project-files.js';
+import { skipReasonText } from './project-files.js';
+import { UsageError } from './exit-codes.js';
 
 export interface TemplateEntry {
 	name: string;
@@ -116,13 +117,16 @@ export function unwrapMockJson(
  * The bundle `poli link` sends to create the cloud project, built from the
  * project file set (`readAllProjectFiles`, as for `poli publish`): it holds
  * regular files inside the project only, never a symlink, so a cloned
- * folder cannot make the link upload a file from outside it.
+ * folder cannot make the link upload a file from outside it. It carries the
+ * manifest, the templates and mocks the manifest names and `tailwind.css`,
+ * inline (the create route takes no staged upload); the first sync after it
+ * sends the rest (cli-spec `poli link`, "Bundle of a new project").
  */
 export async function collectProjectPayload(
 	projectDir: string,
 	manifest: PoliPageManifest,
 ): Promise<Record<string, unknown>> {
-	const files = await readAllProjectFiles(projectDir);
+	const { contents: files, skipped } = await readAllProjectFiles(projectDir);
 
 	// The API takes template files by their name inside `templates/<name>/`.
 	// One the manifest names but the file set lacks fails the link: the cloud
@@ -137,6 +141,10 @@ export async function collectProjectPayload(
 					`${key} is under a folder no project command reads (${[...IGNORED_DIRECTORY_NAMES].join(', ')}): rename it.`
 				);
 			}
+			const left = skipped.find((f) => f.path === key);
+			if (content === undefined && left) {
+				throw new UsageError(`${key} is not synchronised: ${skipReasonText(left.reason)}.`);
+			}
 			if (content === undefined) {
 				throw new Error(
 					`${key} is not a file of the project (missing, symlinked, or not .html, .json or .css).`
@@ -145,12 +153,6 @@ export async function collectProjectPayload(
 			templateFiles.push({ path: fileName, content });
 		}
 	}
-
-	// Assets go by their path under `assets/`, already base64: the file set
-	// holds only image and font files there.
-	const imageFiles = toProjectFileEntries(files)
-		.filter((file) => file.encoding === 'base64')
-		.map((file) => ({ path: file.path.slice('assets/'.length), data: file.content }));
 
 	const tailwindCss = files.get('tailwind.css');
 
@@ -165,7 +167,6 @@ export async function collectProjectPayload(
 			templates: manifest.templates ?? [],
 		},
 		templates: templateFiles,
-		...(imageFiles.length > 0 && { images: imageFiles }),
 		...(tailwindCss && { tailwindCss }),
 	};
 }

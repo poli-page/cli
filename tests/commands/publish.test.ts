@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { createHash } from 'node:crypto';
 import { mkdtemp, rm, writeFile, mkdir, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,6 +14,7 @@ import {
 	ProjectNotFoundError,
 	UnsupportedFileTypeError,
 	type ApiClient,
+	type DeclaredFile,
 	type EnvironmentInfo,
 	type MeResponse,
 	type PublishBody,
@@ -22,7 +24,7 @@ import { ExitCode, errorToExitCode } from '../../src/exit-codes.js';
 import { testApiKey } from '../helpers/api-key.js';
 import { MANIFEST_FILENAME } from '../../src/constants.js';
 import { createFakeApiClient } from '../helpers/fake-api-client.js';
-import { plantImagesOverTotalLimit } from '../helpers/over-limit-project.js';
+import { plantFilesOverLimit } from '../helpers/over-limit-project.js';
 import { stubHome } from '../helpers/fake-home.js';
 
 const { confirmMock } = vi.hoisted(() => ({ confirmMock: vi.fn() }));
@@ -209,9 +211,10 @@ describe('poli publish', () => {
 			await writeFile(join(projectDir, 'assets', 'images', 'logo.png'), png);
 			await mkdir(join(projectDir, 'assets', 'fonts'), { recursive: true });
 			await writeFile(join(projectDir, 'assets', 'fonts', 'inter.woff2'), font);
-			// Outside the accepted set: never sent.
+			// Text files of the set (ADR-020).
 			await writeFile(join(projectDir, '.gitignore'), 'output/\n');
 			await writeFile(join(projectDir, 'README.md'), '# Invoices');
+			// Outside the accepted set: never sent.
 			await mkdir(join(projectDir, 'output', 'invoice'), { recursive: true });
 			await writeFile(join(projectDir, 'output', 'invoice', 'invoice.pdf'), 'pdf');
 			await mkdir(join(projectDir, 'node_modules', 'pkg'), { recursive: true });
@@ -223,6 +226,8 @@ describe('poli publish', () => {
 
 			const manifest = await readFile(join(projectDir, MANIFEST_FILENAME), 'utf-8');
 			expect(calls[0].body.files).toEqual([
+				{ path: '.gitignore', encoding: 'utf8', content: 'output/\n' },
+				{ path: 'README.md', encoding: 'utf8', content: '# Invoices' },
 				{
 					path: 'assets/fonts/inter.woff2',
 					encoding: 'base64',
@@ -247,32 +252,65 @@ describe('poli publish', () => {
 		});
 
 		it('refuses a project over the file limits before any request', async () => {
-			await plantImagesOverTotalLimit(projectDir);
+			await plantFilesOverLimit(projectDir);
 			const err = await run({ env: 'sandbox', yes: true }, createFakeApiClient({})).catch((e) => e);
-			expect(err.message).toMatch(/add up to more than 5\.0 MiB/);
+			expect(err.message).toMatch(/more than 1000 files/);
 			expect(errorToExitCode(err)).toBe(ExitCode.INVALID_USAGE);
 		});
 
 		it('refuses a project over the file limits with an API key, before any request', async () => {
-			await plantImagesOverTotalLimit(projectDir);
+			await plantFilesOverLimit(projectDir);
 			vi.stubEnv('POLI_PAGE_API_KEY', testApiKey('sandbox'));
 			const err = await run({ env: 'sandbox', yes: true }, createFakeApiClient({})).catch((e) => e);
-			expect(err.message).toMatch(/add up to more than 5\.0 MiB/);
+			expect(err.message).toMatch(/more than 1000 files/);
 			expect(errorToExitCode(err)).toBe(ExitCode.INVALID_USAGE);
 		});
 
-		it('refuses a bundle over 5 MiB locally, exit 2, without calling the API', async () => {
+		it('stages a bundle over 5 MiB: the manifest inline, the other files by hash', async () => {
 			await mkdir(join(projectDir, 'assets', 'images'), { recursive: true });
 			// 4 MiB of bytes is about 5.3 MiB once base64-encoded.
-			await writeFile(
-				join(projectDir, 'assets', 'images', 'huge.png'),
-				Buffer.alloc(4 * 1024 * 1024, 1)
-			);
+			const huge = Buffer.alloc(4 * 1024 * 1024, 1);
+			await writeFile(join(projectDir, 'assets', 'images', 'huge.png'), huge);
+			const prepares: Array<{ environment: string; files: DeclaredFile[] }> = [];
+			const puts: Array<{ url: string; bytes: number }> = [];
+			vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+				puts.push({ url, bytes: (init.body as Buffer).length });
+				return new Response(null, { status: 200 });
+			});
 			const calls: PublishCall[] = [];
-			const err = await run({ env: 'sandbox', yes: true }, makeClient(calls)).catch((e) => e);
-			expect(err.message).toMatch(/5 MiB/);
-			expect(errorToExitCode(err)).toBe(ExitCode.INVALID_USAGE);
-			expect(calls).toHaveLength(0);
+			await run(
+				{ env: 'sandbox', yes: true },
+				makeClient(calls, {
+					preparePublishUpload: async (_auth, _org, _project, environment, files) => {
+						prepares.push({ environment, files });
+						return {
+							uploadId: 'up-1',
+							// The draft holds the template with this hash already.
+							reused: ['templates/invoice/invoice.html'],
+							files: files
+								.filter((f) => f.path !== 'templates/invoice/invoice.html')
+								.map((f) => ({ path: f.path, url: `https://s3.test/${f.path}`, headers: {} })),
+						};
+					},
+				})
+			);
+
+			expect(prepares).toHaveLength(1);
+			expect(prepares[0]!.environment).toBe('sandbox');
+			const declared = prepares[0]!.files.map((f) => f.path);
+			expect(declared).not.toContain(MANIFEST_FILENAME);
+			expect(prepares[0]!.files.find((f) => f.path === 'assets/images/huge.png')).toEqual({
+				path: 'assets/images/huge.png',
+				size: huge.length,
+				sha256: createHash('sha256').update(huge).digest('hex'),
+			});
+			expect(puts.map((p) => p.url).sort()).toEqual(
+				declared.filter((p) => p !== 'templates/invoice/invoice.html').map((p) => `https://s3.test/${p}`).sort()
+			);
+			const body = calls[0]!.body;
+			expect(body.uploadId).toBe('up-1');
+			expect(body.files.filter((f) => 'content' in f).map((f) => f.path)).toEqual([MANIFEST_FILENAME]);
+			expect(body.files.filter((f) => 'sha256' in f).map((f) => f.path)).toEqual(declared);
 		});
 	});
 

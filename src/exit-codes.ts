@@ -46,6 +46,8 @@ import {
 	EnvironmentProtectedError,
 	EnvironmentNotFoundError,
 	UnsupportedFileTypeError,
+	FileTooLargeError,
+	ProjectTooLargeError,
 	InsufficientRoleError,
 	MissingApiKeyError,
 	InvalidApiKeyError,
@@ -120,6 +122,8 @@ export function errorToExitCode(err: unknown): ExitCodeValue {
 			err instanceof ProjectNotFoundError ||
 			err instanceof EnvironmentNotFoundError ||
 			err instanceof UnsupportedFileTypeError ||
+			err instanceof FileTooLargeError ||
+			err instanceof ProjectTooLargeError ||
 			/Template .+ not found|template not found|Missing <documentId>/i.test(err.message)
 		) {
 			return ExitCode.INVALID_USAGE;

@@ -167,41 +167,9 @@ describe('project-loader', () => {
 						content: JSON.stringify({ locale: 'en', data: { title: 'Sample', content: 'Hello' } }),
 					},
 				],
-				images: [
-					{ path: 'fonts/inter-400.woff2', data: Buffer.from([4, 5]).toString('base64') },
-					{ path: 'images/logo.png', data: Buffer.from([1, 2, 3]).toString('base64') },
-				],
+				// Images and fonts reach the project by the first sync (cli-spec `poli link`).
 				tailwindCss: await readFile(join(projectDir, 'tailwind.css'), 'utf-8'),
 			});
-		});
-
-		it('leaves out an asset symlinked outside the project', async () => {
-			await addProjectFiles();
-			const outside = join(tempDir, 'id_ed25519.png');
-			await writeFile(outside, 'PRIVATE KEY', 'utf-8');
-			await symlink(outside, join(projectDir, 'assets', 'images', 'key.png'));
-			const { manifest } = await loadProject(projectDir);
-
-			const payload = await collectProjectPayload(projectDir, manifest);
-
-			expect((payload.images as Array<{ path: string }>).map((i) => i.path)).toEqual([
-				'fonts/inter-400.woff2',
-				'images/logo.png',
-			]);
-		});
-
-		it('leaves out an assets folder symlinked outside the project', async () => {
-			const outside = join(tempDir, 'ssh');
-			await mkdir(outside);
-			await writeFile(join(outside, 'id_ed25519.png'), 'PRIVATE KEY', 'utf-8');
-			await rm(join(projectDir, 'assets', 'images'), { recursive: true, force: true });
-			await mkdir(join(projectDir, 'assets'), { recursive: true });
-			await symlink(outside, join(projectDir, 'assets', 'images'));
-			const { manifest } = await loadProject(projectDir);
-
-			const payload = await collectProjectPayload(projectDir, manifest);
-
-			expect(payload).not.toHaveProperty('images');
 		});
 
 		it('leaves out a tailwind.css symlinked outside the project', async () => {
@@ -214,22 +182,6 @@ describe('project-loader', () => {
 			const payload = await collectProjectPayload(projectDir, manifest);
 
 			expect(payload).not.toHaveProperty('tailwindCss');
-		});
-
-		it('leaves out an asset outside assets/images, assets/icons and assets/fonts', async () => {
-			await addProjectFiles();
-			await mkdir(join(projectDir, 'assets', 'brand'), { recursive: true });
-			await writeFile(join(projectDir, 'assets', 'logo.png'), Buffer.from([7]));
-			await writeFile(join(projectDir, 'assets', 'brand', 'mark.svg'), '<svg/>', 'utf-8');
-			await writeFile(join(projectDir, 'assets', 'fonts', 'glyph.svg'), '<svg/>', 'utf-8');
-			const { manifest } = await loadProject(projectDir);
-
-			const payload = await collectProjectPayload(projectDir, manifest);
-
-			expect((payload.images as Array<{ path: string }>).map((i) => i.path)).toEqual([
-				'fonts/inter-400.woff2',
-				'images/logo.png',
-			]);
 		});
 
 		it('refuses a template path that leaves its template folder', async () => {

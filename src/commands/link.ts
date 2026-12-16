@@ -4,7 +4,8 @@ import { parseManifestWithoutCloud } from '../manifest.schema.js';
 import { getSessionToken, readCredentials, storedSessionToken } from '../credentials.js';
 import { ApiError, createApiClient, type ApiClient, type ProjectAccess } from '../api-client.js';
 import { collectProjectPayload } from '../project-loader.js';
-import { listProjectFiles } from '../project-sync.js';
+import { createProjectSyncer, listProjectFiles } from '../project-sync.js';
+import { SYNC_MAX_NETWORK_ATTEMPTS } from './sync.js';
 import {
 	confirmExistingProjectPrompt,
 	forgetLink,
@@ -83,6 +84,12 @@ export interface LinkResult {
 	created: boolean;
 	/** The created project's access, as the API answered it; absent for an existing project. */
 	access?: ProjectAccess;
+	/**
+	 * A created project gets the folder's other files (images, fonts,
+	 * partials, text files) by a first sync. Its failure leaves the link in
+	 * place: `poli dev` or `poli sync` retries.
+	 */
+	syncError?: unknown;
 }
 
 export interface Organization {
@@ -224,6 +231,20 @@ export async function executeLink(options: LinkOptions): Promise<LinkResult> {
 	await writeManifest(cwd, manifest);
 	// The user chose this link: `poli dev` syncs it without asking.
 	await recordLink(cwd, projectId, options.homeDir);
+	if (result.created) {
+		const ctx = { session, orgId: org.id, orgSlug: org.slug, projectId, projectSlug };
+		try {
+			await createProjectSyncer({
+				cwd,
+				client,
+				ctx,
+				homeDir: options.homeDir,
+				maxNetworkAttempts: SYNC_MAX_NETWORK_ATTEMPTS,
+			}).start();
+		} catch (err) {
+			result.syncError = err;
+		}
+	}
 	return result;
 }
 
@@ -360,6 +381,18 @@ export function registerLinkCommands(program: Command) {
 							: undefined,
 					});
 					spinner.succeed(chalk.green(`Project linked to ${oneLine(orgSlug)}`));
+					if (linked.syncError !== undefined) {
+						const reason =
+							linked.syncError instanceof Error
+								? linked.syncError.message
+								: 'unknown error';
+						console.error(
+							chalk.red(
+								`The first sync of the project's files failed: ${reason}\nRun \`poli sync\` to send them.`
+							)
+						);
+						process.exitCode = errorToExitCode(linked.syncError);
+					}
 					if (linked.created && linked.access === 'restricted') {
 						console.log(
 							"Access: restricted. Only the organization's owners and admins, and the members and teams granted access, can see it."

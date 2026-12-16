@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - **`poli preview name@<environment>` previews a published template as HTML, free.** It sends the body of an environment render to `POST /v1/preview` (poli-page/poli-page#2657) and writes the preview-mode HTML to `output/<name>/<format-orientation>/<name>.preview.html`, or `-o`, with the Content-Security-Policy meta of `poli documents preview`, then opens it (`--no-open` to skip). Nothing is stored or counted, in any environment. `-d, --data` replaces the mock; `--json` (or a pipe) prints `{ template, environment, html, totalPages }` and writes nothing. It takes a session or an API key (the key's own environment only, refused before any call). The draft has no preview: `poli preview name` exits `2` and points to `poli render name` and `poli dev`. The API errors and the `PUBLISH_IN_PROGRESS` retry are those of `poli render name@<environment>`.
+- **The project's text files are synchronised** (ADR-020): `.gitignore`, `.prettierrc*`, `.prettierignore`, `.editorconfig` at the root, `*.md` outside `templates/`, `partials/` and `assets/`, `*.txt` and `*.json` at the root and under `docs/`, in `poli link`, `poli dev`, `poli sync`, `poli publish` and `poli clone` (which lists the draft with `?include=extra`). Names with `credential`, `secret` or `service-account`, `*.key.json`, and dot folders (such as `.cache/`) outside `templates/`, `partials/` and `assets/` are never sent. (#107)
+- **The root `.gitignore` is honoured**: a file or folder it excludes is never sent. (#107)
+- **A file the API would refuse stays on disk only, with a warning**, instead of failing the command: over 10 MiB, a text file that is not UTF-8, or a text file holding a service-account key. `poli sync --json` lists them under `skipped`. A template, partial or `poli-page.json` that names such a file, or one `.gitignore` excludes, fails `poli publish` and `poli sync` with exit `2` (sync still sends every other change) and shows in the `poli dev` overlay. (#107)
+- **Staged uploads**: a publish over 5 MiB, or a sync over 3 MiB, sends its files straight to storage through presigned URLs (`POST …/uploads`, then the publish or the `PATCH …/files` names them by SHA-256); a file the target already has is not uploaded again. `FILE_TOO_LARGE` and `PROJECT_TOO_LARGE` get readable messages and exit `2`. (#108)
+- **`poli link` sends the whole file set** right after creating a project, with a first sync; when it fails, the link stays and `poli sync` sends the files. (#107)
+
+### Changed
+- **Behaviour change: the 4 MiB file and 5 MiB project limits are gone.** A file can be 10 MiB; the project's total is your plan's cap, which the API checks. More than 1000 files is still refused before any call. (#107, #108)
+- **Behaviour change: `poli clone` streams each file to disk** and checks it against its SHA-256; the 20 MiB ceiling on a draft is gone. (#109)
 
 ## [0.16.0] - 2026-12-10
 

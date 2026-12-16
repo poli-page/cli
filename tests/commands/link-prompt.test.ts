@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -6,6 +7,7 @@ import { createProgram } from '../../src/program.js';
 import { seedSession } from '../helpers/session.js';
 import { MANIFEST_FILENAME } from '../../src/constants.js';
 import { stubHome } from '../helpers/fake-home.js';
+import type { PatchFilesBody } from '../../src/api-client.js';
 
 const { confirmMock, selectMock } = vi.hoisted(() => ({
 	confirmMock: vi.fn(),
@@ -14,6 +16,20 @@ const { confirmMock, selectMock } = vi.hoisted(() => ({
 vi.mock('@inquirer/prompts', () => ({ confirm: confirmMock, select: selectMock }));
 
 const API_URL = 'https://api.poli.page';
+
+/** The created project's empty draft, and its first sync, as the API answers them. */
+function draftAnswer(url: string, init?: RequestInit): Response | null {
+	if (!/\/projects\/[^/]+\/files(\?|$)/.test(url)) return null;
+	if (init?.method !== 'PATCH') return Response.json({ files: [] });
+	const body = JSON.parse(String(init.body)) as PatchFilesBody;
+	const files = [...body.added, ...body.modified].map((e) => ({
+		path: e.path,
+		sha256: createHash('sha256')
+			.update(Buffer.from(e.content, e.encoding === 'base64' ? 'base64' : 'utf8'))
+			.digest('hex'),
+	}));
+	return Response.json({ syncedAt: '2026-12-16T10:00:00.000Z', files });
+}
 
 // `poli dev`, with or without the preview, asks about an unconfirmed link only when someone can answer.
 describe('poli dev on a folder whose link is not confirmed', () => {
@@ -189,6 +205,8 @@ describe('poli link when the organization already has the project', () => {
 		vi.stubGlobal(
 			'fetch',
 			vi.fn(async (url: string, init?: RequestInit) => {
+				const draft = draftAnswer(url, init);
+				if (draft) return draft;
 				if (url === `${API_URL}/api/organizations`) {
 					return jsonResponse([
 						{ id: '0e89d99e-1516-4b48-baa1-f49e660ad1c1', name: 'Acme', slug: 'acme' },
@@ -302,6 +320,8 @@ describe('poli link when the organization already has the project', () => {
 		vi.stubGlobal(
 			'fetch',
 			vi.fn(async (url: string, init?: RequestInit) => {
+				const draft = draftAnswer(url, init);
+				if (draft) return draft;
 				if (url === `${API_URL}/api/organizations`) {
 					return jsonResponse([
 						{
@@ -311,7 +331,9 @@ describe('poli link when the organization already has the project', () => {
 						},
 					]);
 				}
-				return jsonResponse(init?.method === 'POST' ? { id: 'proj_new' } : []);
+				return jsonResponse(
+					init?.method === 'POST' ? { id: '5c1e3d8a-2b4f-4e6a-9c8d-7f0a1b2c3d4e' } : []
+				);
 			})
 		);
 		const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
@@ -385,6 +407,8 @@ describe('poli link choosing the organization', () => {
 		vi.stubGlobal(
 			'fetch',
 			vi.fn(async (url: string, init?: RequestInit) => {
+				const draft = draftAnswer(url, init);
+				if (draft) return draft;
 				if (url === `${API_URL}/api/organizations`) return jsonResponse(orgs);
 				const projectsOf = orgs.map((o) => `${API_URL}/api/organizations/${o.id}/projects`);
 				if (projectsOf.includes(url)) {
@@ -572,6 +596,8 @@ describe('poli link choosing the organization', () => {
 			vi.stubGlobal(
 				'fetch',
 				vi.fn(async (url: string, init?: RequestInit) => {
+					const draft = draftAnswer(url, init);
+					if (draft) return draft;
 					if (url === `${API_URL}/api/organizations`) return jsonResponse([ACME]);
 					if (url === `${API_URL}/api/organizations/${ACME.id}/projects`) {
 						if (init?.method === 'POST') {

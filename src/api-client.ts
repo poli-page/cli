@@ -103,6 +103,33 @@ export class UnsupportedFileTypeError extends ApiError {
 		super('UNSUPPORTED_FILE_TYPE', 400, message, retryAfter);
 	}
 }
+/** `400 FILE_TOO_LARGE`: a file over the 10 MiB per-file cap (ADR-020 §3). The API's message names the path. */
+export class FileTooLargeError extends ApiError {
+	constructor(message: string, retryAfter?: number, body?: unknown) {
+		super('FILE_TOO_LARGE', 400, message, retryAfter, body);
+	}
+}
+
+function mebibytes(bytes: number): string {
+	return `${Math.ceil(bytes / (1024 * 1024))} MiB`;
+}
+
+/** `400 PROJECT_TOO_LARGE`: the write would take the project past its tier's cap (ADR-020 §4). */
+export class ProjectTooLargeError extends ApiError {
+	constructor(message: string, retryAfter?: number, body?: unknown) {
+		const { totalBytes, maxBytes } = (body ?? {}) as { totalBytes?: unknown; maxBytes?: unknown };
+		super(
+			'PROJECT_TOO_LARGE',
+			400,
+			typeof totalBytes === 'number' && typeof maxBytes === 'number'
+				? `This project would be ${mebibytes(totalBytes)}, over the ${mebibytes(maxBytes)} your plan allows. Remove or shrink files, or leave them out with .gitignore.`
+				: message,
+			retryAfter,
+			body
+		);
+	}
+}
+
 export class InsufficientRoleError extends ApiError {
 	constructor(message: string, retryAfter?: number) {
 		super('INSUFFICIENT_ROLE', 403, message, retryAfter);
@@ -377,6 +404,8 @@ const TYPED_ERROR_REGISTRY: Record<string, TypedErrorCtor> = {
 	ENVIRONMENT_PROTECTED: EnvironmentProtectedError,
 	ENVIRONMENT_NOT_FOUND: EnvironmentNotFoundError,
 	UNSUPPORTED_FILE_TYPE: UnsupportedFileTypeError,
+	FILE_TOO_LARGE: FileTooLargeError,
+	PROJECT_TOO_LARGE: ProjectTooLargeError,
 	INSUFFICIENT_ROLE: InsufficientRoleError,
 	MISSING_API_KEY: MissingApiKeyError,
 	INVALID_API_KEY: InvalidApiKeyError,
@@ -447,20 +476,55 @@ export interface PatchFilesBody {
 	modified: ProjectFileEntry[];
 	/** A path is an unconditional delete; the object form carries the base the CLI last saw. */
 	deleted: Array<string | { path: string; baseSha256: string | null }>;
+	/** The prepared upload whose `files` this sync commits (api-spec §8.5, "Staged files"). */
+	uploadId?: string;
+	files?: Array<{ path: string; sha256: string; baseSha256?: string | null }>;
+}
+
+/** A file of a publish taken from a staged upload, or from the draft when its hash is the draft's. */
+export interface StagedFileEntry {
+	path: string;
+	sha256: string;
 }
 
 /** `POST /v1/projects/:project/publish` body: the whole local project. */
 export interface PublishBody {
 	environment: string;
 	message?: string;
-	files: ProjectFileEntry[];
+	files: Array<ProjectFileEntry | StagedFileEntry>;
+	/** Required when an entry is staged (api-spec §9.1). */
+	uploadId?: string;
+}
+
+/** Where a staged upload goes (api-spec §8.15). */
+export type UploadTarget = { kind: 'draft' } | { kind: 'publish'; environment: string };
+
+/** A file declared at prepare: its path, and the SHA-256 (hex) and size of its bytes. */
+export interface DeclaredFile {
+	path: string;
+	sha256: string;
+	size: number;
+}
+
+/** A presigned `PUT` of one staged file, with the headers it must be sent with. Never log the URL. */
+export interface UploadUrl {
+	path: string;
+	url: string;
+	headers: Record<string, string>;
+}
+
+/** A prepared upload: a `PUT` per file to send, and the paths a publish takes from the draft. */
+export interface PreparedUpload {
+	uploadId: string;
+	files: UploadUrl[];
+	reused: string[];
 }
 
 export interface PublishResult {
 	environment: string;
 	project: string;
 	publishedAt: string;
-	/** `sha256:<64 hex>` */
+	/** `sha256-v2:<64 hex>`, or `sha256:<64 hex>` for a publish before ADR-020. */
 	bundleHash: string;
 	logId: string;
 	fileCount: number;
@@ -485,7 +549,7 @@ export interface PublishLogEntry {
 	publishedAt: string | null;
 	author: { type: 'user' | 'service-key'; id: string; displayName: string };
 	message: string | null;
-	/** `sha256:<64 hex>` */
+	/** `sha256-v2:<64 hex>`, or `sha256:<64 hex>` for a publish before ADR-020. */
 	bundleHash: string;
 	fileCount: number;
 	totalBytes: number;
@@ -518,8 +582,8 @@ export interface DraftFile {
 	expiresAt: string;
 }
 
-/** The API's cap on one project file. */
-const MAX_DRAFT_FILE_BYTES = 5 * 1024 * 1024;
+/** The API's cap on one project file (`FILE_TOO_LARGE`, ADR-020 §3). */
+const MAX_DRAFT_FILE_BYTES = 10 * 1024 * 1024;
 
 export interface DocumentDescriptor {
 	documentId: string;
@@ -695,6 +759,21 @@ export interface ApiClient {
 	): Promise<PatchFilesResult>;
 	/** `GET …/projects/:id/files`: the draft's files with presigned download URLs. */
 	listDraftFiles(session: string, orgId: string, projectId: string): Promise<DraftFile[]>;
+	/** `POST /api/organizations/:orgId/projects/:projectId/uploads` with the draft target (api-spec §8.15). */
+	prepareDraftUpload(
+		session: string,
+		orgId: string,
+		projectId: string,
+		files: DeclaredFile[]
+	): Promise<PreparedUpload>;
+	/** `POST /v1/projects/:project/uploads`: the prepare of a publish, with a session or a service key. */
+	preparePublishUpload(
+		authorization: string,
+		orgIdHeader: string | undefined,
+		project: string,
+		environment: string,
+		files: DeclaredFile[]
+	): Promise<PreparedUpload>;
 	listEnvironments(authorization: string, orgId: string): Promise<EnvironmentInfo[]>;
 	getProjectEnvironments(
 		session: string,
@@ -1108,11 +1187,36 @@ export function createApiClient(baseUrl?: string): ApiClient {
 		},
 
 		async listDraftFiles(session, orgId, projectId) {
+			// `include=extra`: the text files too (api-spec §8.9); without it the API leaves them out.
 			const response = await request(
-				`/api/organizations/${idSegment(orgId, 'organization')}/projects/${idSegment(projectId, 'project')}/files`,
+				`/api/organizations/${idSegment(orgId, 'organization')}/projects/${idSegment(projectId, 'project')}/files?include=extra`,
 				{ headers: { Authorization: `Bearer ${session}` } }
 			);
 			return parseDraftFiles(await response.json(), origin);
+		},
+
+		async prepareDraftUpload(session, orgId, projectId, files) {
+			const response = await request(
+				`/api/organizations/${idSegment(orgId, 'organization')}/projects/${idSegment(projectId, 'project')}/uploads`,
+				{
+					method: 'POST',
+					headers: { Authorization: `Bearer ${session}` },
+					body: JSON.stringify({ target: { kind: 'draft' }, files }),
+				}
+			);
+			return parsePreparedUpload(await response.json(), files, origin);
+		},
+
+		async preparePublishUpload(authorization, orgIdHeader, project, environment, files) {
+			const response = await request(`/v1/projects/${idSegment(project, 'project')}/uploads`, {
+				method: 'POST',
+				headers: {
+					Authorization: authorization,
+					...(orgIdHeader ? { 'X-Poli-Org-Id': orgIdHeader } : {}),
+				},
+				body: JSON.stringify({ target: { kind: 'publish', environment }, files }),
+			});
+			return parsePreparedUpload(await response.json(), files, origin);
 		},
 
 		async listEnvironments(authorization, orgId) {
@@ -1374,6 +1478,49 @@ function parseDraftFiles(raw: unknown, apiOrigin: string): DraftFile[] {
 			expiresAt: f.expiresAt,
 		};
 	});
+}
+
+/**
+ * The prepare's answer is untrusted: every declared file gets one `https`
+ * URL (`http` only against a local API) or is reused, nothing else. No
+ * value is quoted in an error: a URL is a credential.
+ */
+function parsePreparedUpload(
+	raw: unknown,
+	declared: DeclaredFile[],
+	apiOrigin: string
+): PreparedUpload {
+	const answer = raw as { uploadId?: unknown; files?: unknown; reused?: unknown } | null;
+	const invalid = () => unexpectedAnswer('the upload prepare');
+	if (typeof answer?.uploadId !== 'string' || answer.uploadId === '') throw invalid();
+	if (!Array.isArray(answer.files)) throw invalid();
+	const reused = answer.reused ?? [];
+	if (!Array.isArray(reused) || !reused.every((p) => typeof p === 'string')) throw invalid();
+	const originHost = new URL(apiOrigin).hostname;
+	const localApi = originHost === 'localhost' || originHost === '127.0.0.1';
+	const paths = new Set(declared.map((f) => f.path));
+	const answered = new Set<string>();
+	const files = answer.files.map((item) => {
+		const f = item as Record<string, unknown> | null;
+		if (
+			typeof f !== 'object' ||
+			f === null ||
+			typeof f.path !== 'string' ||
+			!paths.has(f.path) ||
+			answered.has(f.path) ||
+			typeof f.url !== 'string' ||
+			!isAllowedDownloadUrl(f.url, localApi) ||
+			typeof f.headers !== 'object' ||
+			f.headers === null ||
+			!Object.values(f.headers).every((v) => typeof v === 'string')
+		) {
+			throw invalid();
+		}
+		answered.add(f.path);
+		return { path: f.path, url: f.url, headers: f.headers as Record<string, string> };
+	});
+	if ([...paths].some((p) => !answered.has(p) && !reused.includes(p))) throw invalid();
+	return { uploadId: answer.uploadId, files, reused: reused as string[] };
 }
 
 function isAllowedDownloadUrl(value: string, localApi: boolean): boolean {

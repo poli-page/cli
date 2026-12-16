@@ -1,5 +1,6 @@
-import { createHash } from 'node:crypto';
-import { lstat, readFile, unlink } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import { lstat, open, readFile, rename, rm, unlink } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
 import type { ApiClient, DraftConflict, DraftFile } from './api-client.js';
 import type { CloudContext } from './cloud-context.js';
 import { MANIFEST_FILENAME } from './constants.js';
@@ -39,15 +40,13 @@ export class DraftListingError extends Error {
 
 /** The API's cap on the files of one project. */
 export const MAX_CLONE_FILES = 1000;
-/** What one clone holds in memory before it writes anything. */
-export const MAX_CLONE_BYTES = 20 * 1024 * 1024;
 
 /**
- * Per file, request and body together. A file is at most 5 MiB: 60 s lets
+ * Per file, request and body together. A file is at most 10 MiB: 120 s lets
  * it through at about 700 kbit/s, and still ends a stalled transfer well
  * before the listing's URLs (valid at least 15 minutes) expire.
  */
-const DOWNLOAD_TIMEOUT_MS = 60_000;
+const DOWNLOAD_TIMEOUT_MS = 120_000;
 
 export function sha256Hex(bytes: Uint8Array | string): string {
 	return createHash('sha256').update(bytes).digest('hex');
@@ -61,9 +60,20 @@ function downloadError(path: string, reason: string): DownloadError {
 	return new DownloadError(`Could not download ${quote(path)}: ${reason}.`);
 }
 
-type Attempt = { bytes: Buffer } | { forbidden: true };
+/** Where a download's verified chunks go, in order. */
+type Sink = (chunk: Uint8Array) => Promise<void> | void;
 
-async function fetchVerified(file: DraftFile, url: string, fetchFn: typeof fetch): Promise<Attempt> {
+/**
+ * Fetches `url` into `sink`, checking the size and SHA-256 against the
+ * listing as the bytes arrive: at most `file.size` bytes are read. `false`
+ * on a `403` (the presigned URL expired), before any byte reached `sink`.
+ */
+async function fetchVerified(
+	file: DraftFile,
+	url: string,
+	fetchFn: typeof fetch,
+	sink: Sink
+): Promise<boolean> {
 	let response: Response;
 	try {
 		// Presigned: the URL is the credential, so no Authorization header,
@@ -78,14 +88,14 @@ async function fetchVerified(file: DraftFile, url: string, fetchFn: typeof fetch
 	}
 	if (response.status === 403) {
 		await response.body?.cancel().catch(() => {});
-		return { forbidden: true };
+		return false;
 	}
 	if (!response.ok) {
 		await response.body?.cancel().catch(() => {});
 		throw downloadError(file.path, `the storage answered HTTP ${response.status}`);
 	}
 
-	const chunks: Uint8Array[] = [];
+	const hash = createHash('sha256');
 	let total = 0;
 	if (response.body) {
 		const reader = response.body.getReader();
@@ -98,35 +108,37 @@ async function fetchVerified(file: DraftFile, url: string, fetchFn: typeof fetch
 					await reader.cancel().catch(() => {});
 					throw downloadError(file.path, 'it is larger than listed');
 				}
-				chunks.push(value);
+				hash.update(value);
+				await sink(value);
 			}
 		} catch (err) {
 			if (err instanceof DownloadError) throw err;
+			await reader.cancel().catch(() => {});
 			throw downloadError(file.path, 'the transfer failed');
 		}
 	}
-	const bytes = Buffer.concat(chunks, total);
-	if (bytes.length !== file.size) throw downloadError(file.path, 'it is smaller than listed');
-	if (sha256Hex(bytes) !== file.sha256) {
+	if (total !== file.size) throw downloadError(file.path, 'it is smaller than listed');
+	if (hash.digest('hex') !== file.sha256) {
 		throw downloadError(file.path, 'its content does not match the listed hash');
 	}
-	return { bytes };
+	return true;
 }
 
 /**
- * Downloads one listed file and checks its size and SHA-256 against the
- * listing, reading at most `file.size` bytes. A `403` (the presigned URL
- * expired) lists the draft again once and retries with the new URL; the
- * bytes must still match the original listing, so a file changed in the
- * meantime fails rather than mixing two states of the draft.
+ * Downloads one listed file into `sink`, verified against the listing
+ * (`fetchVerified`). A `403` (the presigned URL expired) lists the draft
+ * again once and retries with the new URL; the bytes must still match the
+ * original listing, so a file changed in the meantime fails rather than
+ * mixing two states of the draft. `sink` must take the bytes afresh on the
+ * retry: nothing reached it before a `403`.
  */
-export async function downloadDraftFile(
+async function downloadVerified(
 	file: DraftFile,
 	relist: () => Promise<DraftFile[]>,
-	fetchFn: typeof fetch = fetch
-): Promise<Buffer> {
-	const first = await fetchVerified(file, file.url, fetchFn);
-	if ('bytes' in first) return first.bytes;
+	fetchFn: typeof fetch,
+	sink: Sink
+): Promise<void> {
+	if (await fetchVerified(file, file.url, fetchFn, sink)) return;
 
 	let fresh: DraftFile | undefined;
 	try {
@@ -138,9 +150,56 @@ export async function downloadDraftFile(
 	if (fresh.sha256 !== file.sha256 || fresh.size !== file.size) {
 		throw downloadError(file.path, 'it changed in the cloud during the download; try again');
 	}
-	const second = await fetchVerified(file, fresh.url, fetchFn);
-	if ('bytes' in second) return second.bytes;
-	throw downloadError(file.path, 'access was refused');
+	if (!(await fetchVerified(file, fresh.url, fetchFn, sink))) {
+		throw downloadError(file.path, 'access was refused');
+	}
+}
+
+/** Downloads one listed file into memory, verified (`downloadVerified`): for the small files the sync compares. */
+export async function downloadDraftFile(
+	file: DraftFile,
+	relist: () => Promise<DraftFile[]>,
+	fetchFn: typeof fetch = fetch
+): Promise<Buffer> {
+	const chunks: Uint8Array[] = [];
+	await downloadVerified(file, relist, fetchFn, (chunk) => {
+		chunks.push(chunk);
+	});
+	return Buffer.concat(chunks);
+}
+
+/**
+ * Streams one listed file to `target`, verified (`downloadVerified`), and
+ * returns the hash the sync will see for it (`localHashOf`), computed on the
+ * way: the file is never held in memory. The bytes go to a temporary file
+ * beside `target`, moved into place only once they match the listing, and
+ * removed on any failure.
+ */
+export async function downloadDraftFileTo(
+	file: DraftFile,
+	target: string,
+	relist: () => Promise<DraftFile[]>,
+	fetchFn: typeof fetch = fetch
+): Promise<string> {
+	const temp = join(dirname(target), `.${basename(target)}.${randomUUID()}.tmp`);
+	const handle = await open(temp, 'wx');
+	// A text file is read as UTF-8: bytes that are not valid UTF-8 hash as their replacement.
+	const text = projectFileEncoding(file.path) === 'utf8' ? createHash('sha256') : null;
+	const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
+	try {
+		await downloadVerified(file, relist, fetchFn, async (chunk) => {
+			text?.update(Buffer.from(decoder.decode(chunk, { stream: true })));
+			await handle.write(chunk);
+		});
+		text?.update(Buffer.from(decoder.decode()));
+		await handle.close();
+		await rename(temp, target);
+	} catch (err) {
+		await handle.close().catch(() => {});
+		await rm(temp, { force: true });
+		throw err;
+	}
+	return text ? text.digest('hex') : file.sha256;
 }
 
 /**
@@ -153,10 +212,6 @@ export function checkDraftListing(files: DraftFile[]): void {
 		throw new DraftListingError(
 			`The draft lists ${files.length} files, over the limit of ${MAX_CLONE_FILES}.`
 		);
-	}
-	const total = files.reduce((sum, f) => sum + f.size, 0);
-	if (total > MAX_CLONE_BYTES) {
-		throw new DraftListingError('The draft is larger than 20 MiB, the most a clone downloads.');
 	}
 
 	const seen = new Set<string>();
@@ -199,35 +254,37 @@ export function checkDraftListing(files: DraftFile[]): void {
 const DOWNLOAD_CONCURRENCY = 6;
 
 /**
- * Downloads every listed file into memory, `DOWNLOAD_CONCURRENCY` at a
- * time; the first failure fails the whole. `list` is called at most once
- * more, shared by every file that meets a `403`.
+ * Streams every listed file to disk (`downloadDraftFileTo`), at the path
+ * `target` gives, `DOWNLOAD_CONCURRENCY` at a time; the first failure stops
+ * the others at their next file and fails the whole. `list` is called at
+ * most once more, shared by every file that meets a `403`. Returns the
+ * local hash of each file.
  */
-export async function downloadDraft(
+export async function downloadDraftTo(
 	files: DraftFile[],
+	target: (path: string) => Promise<string>,
 	list: () => Promise<DraftFile[]>,
 	fetchFn: typeof fetch = fetch
-): Promise<Map<string, Buffer>> {
+): Promise<Map<string, string>> {
 	let relisted: Promise<DraftFile[]> | undefined;
 	const relist = () => (relisted ??= list());
-	const out = new Map<string, Buffer>();
+	const hashes = new Map<string, string>();
 	let next = 0;
-	let failed = false;
+	let failure: { error: unknown } | null = null;
 	const worker = async () => {
-		while (!failed && next < files.length) {
+		while (failure === null && next < files.length) {
 			const file = files[next++]!;
 			try {
-				out.set(file.path, await downloadDraftFile(file, relist, fetchFn));
-			} catch (err) {
-				failed = true;
-				throw err;
+				hashes.set(file.path, await downloadDraftFileTo(file, await target(file.path), relist, fetchFn));
+			} catch (error) {
+				failure ??= { error };
 			}
 		}
 	};
-	await Promise.all(
-		Array.from({ length: Math.min(DOWNLOAD_CONCURRENCY, files.length) }, worker)
-	);
-	return out;
+	// Every worker ends before this returns, so no write lands after a failure's clean-up.
+	await Promise.all(Array.from({ length: Math.min(DOWNLOAD_CONCURRENCY, files.length) }, worker));
+	if (failure) throw (failure as { error: unknown }).error;
+	return hashes;
 }
 
 /**

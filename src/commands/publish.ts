@@ -8,6 +8,7 @@ import {
 	EnvironmentProtectedError,
 	type ApiClient,
 	type EnvironmentInfo,
+	type ProjectFileEntry,
 	type PublishBody,
 	type PublishResult,
 } from '../api-client.js';
@@ -15,7 +16,9 @@ import { assertEnvironmentName } from '../environment-name.js';
 import { ExitCode, UsageError, errorToExitCode } from '../exit-codes.js';
 import { shouldEmitJson } from '../output.js';
 import { toProjectFileEntries } from '../project-files.js';
-import { PROJECT_MAX_TOTAL_BYTES, readAllProjectFiles } from '../project-sync.js';
+import { readAllProjectFiles } from '../project-sync.js';
+import { publishBundle } from '../staged-upload.js';
+import { findUnsyncedReferences, UnsyncedReferenceError } from '../unsynced-references.js';
 import { confirmPrompt } from '../template-prompt.js';
 import { verifyCloudLink, type CloudBlock } from '../cloud-link.js';
 
@@ -36,7 +39,6 @@ export interface PublishOutcome extends PublishResult {
 }
 
 const MESSAGE_MAX_LENGTH = 500;
-const BUNDLE_MAX_BYTES = PROJECT_MAX_TOTAL_BYTES;
 
 class PublishNotAuthorizedError extends Error {
 	readonly exitCode = ExitCode.NOT_AUTHORIZED;
@@ -65,23 +67,22 @@ function environmentNotFound(
 	);
 }
 
+/** A publish body with every file inline, before `publishBundle` stages the large ones. */
+type InlinePublishBody = Omit<PublishBody, 'files' | 'uploadId'> & { files: ProjectFileEntry[] };
+
 async function buildPublishBody(
 	cwd: string,
 	environment: string,
 	message: string | undefined
-): Promise<PublishBody> {
-	const body: PublishBody = {
+): Promise<InlinePublishBody> {
+	const project = await readAllProjectFiles(cwd);
+	const references = await findUnsyncedReferences(cwd, project);
+	if (references.length > 0) throw new UnsyncedReferenceError(references);
+	return {
 		environment,
 		...(message ? { message } : {}),
-		files: toProjectFileEntries(await readAllProjectFiles(cwd)),
+		files: toProjectFileEntries(project.contents),
 	};
-	const bodyBytes = Buffer.byteLength(JSON.stringify(body));
-	if (bodyBytes > BUNDLE_MAX_BYTES) {
-		throw new UsageError(
-			`The publish bundle is ${(bodyBytes / (1024 * 1024)).toFixed(1)} MiB; the limit is 5 MiB. Shrink or remove large assets.`
-		);
-	}
-	return body;
 }
 
 async function confirmProtected(target: EnvironmentInfo, options: PublishOptions): Promise<void> {
@@ -172,7 +173,18 @@ export async function executePublish(options: PublishOptions): Promise<PublishOu
 	await confirmProtected(target, options);
 
 	try {
-		const result = await client.publish(auth.authorization, auth.orgIdHeader, project, body);
+		const result = await publishBundle(
+			(files) =>
+				client.preparePublishUpload(
+					auth.authorization,
+					auth.orgIdHeader,
+					project,
+					environment,
+					files
+				),
+			(staged) => client.publish(auth.authorization, auth.orgIdHeader, project, staged),
+			body
+		);
 		return { ...result, credential: auth.mode };
 	} catch (err) {
 		throw explainPublishError(err, project, environment, environments);
@@ -224,7 +236,12 @@ async function publishWithApiKey(
 	}
 
 	try {
-		return await client.publish(authorization, undefined, project, body);
+		return await publishBundle(
+			(files) =>
+				client.preparePublishUpload(authorization, undefined, project, environment, files),
+			(staged) => client.publish(authorization, undefined, project, staged),
+			body
+		);
 	} catch (err) {
 		if (err instanceof EnvironmentProtectedError) {
 			throw new EnvironmentProtectedError(
@@ -235,9 +252,9 @@ async function publishWithApiKey(
 	}
 }
 
-/** The first 12 hex digits of a `sha256:<64 hex>` bundle hash. */
+/** The first 12 hex digits of a `sha256:<64 hex>` or `sha256-v2:<64 hex>` bundle hash. */
 export function shortBundleHash(bundleHash: string): string {
-	return bundleHash.replace(/^sha256:/, '').slice(0, 12);
+	return bundleHash.replace(/^sha256(-v2)?:/, '').slice(0, 12);
 }
 
 function confirmProtectedPublish(environment: string): Promise<boolean> {

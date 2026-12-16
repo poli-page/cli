@@ -19,16 +19,26 @@ import {
 } from './draft-bases.js';
 import { reconcileDraft, settleConflicts, type Conflict } from './draft-files.js';
 import { UsageError } from './exit-codes.js';
+import { readProjectGitignore } from './gitignore.js';
 import { oneLine } from './output.js';
 import {
+	decodeUtf8Strict,
+	hasCredentialContent,
 	IMAGE_EXTENSIONS,
 	isAcceptedProjectPath,
+	isExtraPath,
 	isImageFolderPath,
 	isPortableProjectPath,
+	MAX_PROJECT_FILE_BYTES,
 	projectFileEncoding,
+	skipReasonText,
 	toProjectFileEntry,
+	type SkippedFile,
+	type SkipReason,
 } from './project-files.js';
+import { patchDraft } from './staged-upload.js';
 import { hashContent, syncWithRetry } from './sync-engine.js';
+import { findUnsyncedReferences, type UnsyncedReference } from './unsynced-references.js';
 
 export const IGNORED_DIRECTORY_NAMES = new Set(['node_modules', '.git', 'output', 'dist', '.poli']);
 
@@ -84,18 +94,22 @@ function warnNotAnImage(cwd: string, path: string): void {
 }
 
 /**
- * The API's limits on a project (poli-page/poli-page#1251, the publish
- * route): at most 1000 files; a publish body of at most 5 MiB, which the
- * raw bytes of its files never exceed once encoded; and a bundle holding at
- * most 4 MiB of assets, so one bigger file can never be served back.
+ * The API's cap on a project's files (api-spec §9.1). Its size is bounded
+ * by the tier's cap, which the API checks (`PROJECT_TOO_LARGE`).
  */
 export const PROJECT_MAX_FILES = 1000;
-export const PROJECT_MAX_TOTAL_BYTES = 5 * 1024 * 1024;
-export const PROJECT_FILE_MAX_BYTES = 4 * 1024 * 1024;
 
-/** The only paths of a project that can hold a file of the file set. */
-const PROJECT_ROOT_FILES = [MANIFEST_FILENAME, 'tailwind.css'];
-const PROJECT_ROOT_DIRECTORIES = ['templates', 'partials', 'assets'];
+/** Absolute paths already named by `warnSkipped`, read once per run. */
+const namedSkipped = new Set<string>();
+
+function warnSkipped(cwd: string, file: SkippedFile): void {
+	const key = `${join(cwd, file.path)}\0${file.reason}`;
+	if (namedSkipped.has(key)) return;
+	namedSkipped.add(key);
+	console.warn(
+		`⚠ ${oneLine(file.path)} is not synchronised: ${skipReasonText(file.reason)}. It stays on disk only.`
+	);
+}
 
 export interface ProjectFileStat {
 	/** Project-relative POSIX path, as sent on the wire. */
@@ -103,20 +117,10 @@ export interface ProjectFileStat {
 	size: number;
 }
 
-function mebibytes(bytes: number): string {
-	return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
-}
-
-function tooLarge(path: string, size: number): UsageError {
-	return new UsageError(
-		`${path} is ${mebibytes(size)}; a project file may be at most ${mebibytes(PROJECT_FILE_MAX_BYTES)}. Shrink it or move it out of the project.`
-	);
-}
-
-function tooManyBytes(path: string): UsageError {
-	return new UsageError(
-		`The project files add up to more than ${mebibytes(PROJECT_MAX_TOTAL_BYTES)} (at ${path}), the most a publish may carry. Shrink or remove large assets.`
-	);
+/** The project file set with each file's size, and the files of the set left out. */
+export interface ProjectFileList {
+	files: ProjectFileStat[];
+	skipped: SkippedFile[];
 }
 
 async function lstatIfExists(path: string): Promise<Stats | null> {
@@ -128,115 +132,132 @@ async function lstatIfExists(path: string): Promise<Stats | null> {
 	}
 }
 
+/** The folders whose files follow the template, partial and asset rules, where a dot folder may hold some. */
+const RULED_ROOTS = new Set(['templates', 'partials', 'assets']);
+
 /**
  * List the project file set (`project-files.ts`) with each file's size,
- * reading no file: only `poli-page.json`, `tailwind.css`, `templates/`,
- * `partials/` and `assets/` are walked, no directory of
- * `IGNORED_DIRECTORY_NAMES` is entered, and symlinks are neither listed nor
- * followed. Throws a `UsageError` naming the file, or the limit, as soon as
- * the set passes one of the API's limits, so a command calls it before any
- * request.
+ * reading no file but `.gitignore`. The whole folder is walked, except the
+ * directories of `IGNORED_DIRECTORY_NAMES`, a dot directory outside
+ * `templates/`, `partials/` and `assets/` (no file of the set can be in
+ * one) and a directory `.gitignore` ignores; symlinks are neither listed
+ * nor followed. A file of the set `.gitignore` ignores, or over 10 MiB, is
+ * left out with a warning and listed in `skipped`. Throws a `UsageError`
+ * past 1000 files, so a command calls it before any request.
  */
-export async function listProjectFiles(cwd: string): Promise<ProjectFileStat[]> {
+export async function listProjectFiles(cwd: string): Promise<ProjectFileList> {
+	const ignores = await readProjectGitignore(cwd);
 	const files: ProjectFileStat[] = [];
-	let totalBytes = 0;
+	const skipped: SkippedFile[] = [];
 
-	function add(path: string, size: number): void {
-		if (size > PROJECT_FILE_MAX_BYTES) throw tooLarge(path, size);
-		if (files.length === PROJECT_MAX_FILES) {
-			throw new UsageError(
-				`The project has more than ${PROJECT_MAX_FILES} files, the most a project may hold. Remove some from templates/, partials/ or assets/.`
-			);
-		}
-		totalBytes += size;
-		if (totalBytes > PROJECT_MAX_TOTAL_BYTES) throw tooManyBytes(path);
-		files.push({ path, size });
+	function skip(file: SkippedFile): void {
+		skipped.push(file);
+		warnSkipped(cwd, file);
 	}
 
 	async function walk(dirPath: string): Promise<void> {
-		const names = (await readdir(join(cwd, dirPath))).sort();
+		const names = (await readdir(dirPath === '' ? cwd : join(cwd, dirPath))).sort();
 		for (const name of names) {
-			const path = `${dirPath}/${name}`;
+			const path = dirPath === '' ? name : `${dirPath}/${name}`;
 			const stats = await lstatIfExists(join(cwd, path));
 			if (stats?.isDirectory()) {
-				if (!isInIgnoredProjectDirectory(path)) await walk(path);
+				const outsideSet =
+					IGNORED_DIRECTORY_NAMES.has(name) ||
+					(name.startsWith('.') && !RULED_ROOTS.has(path.split('/')[0]!));
+				if (!outsideSet && !ignores(path, true)) await walk(path);
 			} else if (stats?.isFile()) {
-				if (!shouldIgnoreProjectPath(path)) add(path, stats.size);
-				else if (isImageFolderPath(path) && !isJunkProjectPath(path))
-					warnNotAnImage(cwd, path);
+				if (shouldIgnoreProjectPath(path)) {
+					if (isImageFolderPath(path) && !isJunkProjectPath(path)) warnNotAnImage(cwd, path);
+				} else if (ignores(path, false)) {
+					skip({ path, reason: 'ignored' });
+				} else if (stats.size > MAX_PROJECT_FILE_BYTES) {
+					skip({ path, reason: 'too-large' });
+				} else if (files.length === PROJECT_MAX_FILES) {
+					throw new UsageError(
+						`The project has more than ${PROJECT_MAX_FILES} files, the most a project may hold. Remove some, or leave them out with .gitignore.`
+					);
+				} else {
+					files.push({ path, size: stats.size });
+				}
 			}
 		}
 	}
 
-	for (const path of PROJECT_ROOT_FILES) {
-		const stats = await lstatIfExists(join(cwd, path));
-		if (stats?.isFile()) add(path, stats.size);
-	}
-	for (const path of PROJECT_ROOT_DIRECTORIES) {
-		const stats = await lstatIfExists(join(cwd, path));
-		if (stats?.isDirectory()) await walk(path);
-	}
-	return files;
+	await walk('');
+	return { files, skipped };
 }
 
 // `O_NOFOLLOW` does not exist on Windows.
 const READ_FLAGS = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0);
 
 /**
- * Read one listed file. The open does not follow a symlink and the size is
- * checked again on the open file: either may have changed since the listing.
- * The file may still grow after that check, so at most one byte past the
- * limit is read.
+ * Read one listed file, or `null` when it grew past the per-file cap since
+ * the listing. The open does not follow a symlink and the size is checked
+ * again on the open file: either may have changed since the listing. The
+ * file may still grow after that check, so at most one byte past the cap
+ * is read.
  */
-async function readListedFile(cwd: string, file: ProjectFileStat): Promise<Buffer> {
+async function readListedFile(cwd: string, file: ProjectFileStat): Promise<Buffer | null> {
 	const handle = await open(join(cwd, file.path), READ_FLAGS);
 	try {
-		const stats = await handle.stat();
-		if (stats.size > PROJECT_FILE_MAX_BYTES) throw tooLarge(file.path, stats.size);
+		if ((await handle.stat()).size > MAX_PROJECT_FILE_BYTES) return null;
 		const chunks: Buffer[] = [];
 		for await (const chunk of handle.createReadStream({
 			start: 0,
-			end: PROJECT_FILE_MAX_BYTES,
+			end: MAX_PROJECT_FILE_BYTES,
 			autoClose: false,
 		})) {
 			chunks.push(chunk as Buffer);
 		}
 		const buffer = Buffer.concat(chunks);
-		if (buffer.length > PROJECT_FILE_MAX_BYTES) {
-			// The read stops one byte past the limit, so the file's real size is unknown.
-			throw new UsageError(
-				`${file.path} is over ${mebibytes(PROJECT_FILE_MAX_BYTES)}, the most a project file may be (it grew while it was read). Shrink it or move it out of the project.`
-			);
-		}
-		return buffer;
+		return buffer.length > MAX_PROJECT_FILE_BYTES ? null : buffer;
 	} finally {
 		await handle.close();
 	}
 }
 
+/** The project files read: wire content by path, and the files of the set left out. */
+export interface ProjectFiles {
+	/** Content as `projectFileEncoding` says: base64 for assets, utf-8 verbatim for the rest. */
+	contents: Map<string, string>;
+	skipped: SkippedFile[];
+}
+
+/**
+ * The wire content of a listed file's bytes (`null`: it grew past the cap
+ * since the listing), or why the file is left out.
+ */
+function wireContent(path: string, bytes: Buffer | null): { content: string } | { reason: SkipReason } {
+	if (bytes === null) return { reason: 'too-large' };
+	if (projectFileEncoding(path) === 'base64') return { content: bytes.toString('base64') };
+	const text = isExtraPath(path) ? decodeUtf8Strict(bytes) : bytes.toString('utf-8');
+	if (text === null) return { reason: 'not-utf8' };
+	return hasCredentialContent(path, text) ? { reason: 'credential' } : { content: text };
+}
+
 /**
  * Read every file of the project file set (`listProjectFiles`, with its
- * limits) into a `path → content` map. The total is checked again on the
- * bytes read: files may have grown since the listing.
+ * limits). A file that grew past 10 MiB since the listing, an `extra` file
+ * that is not UTF-8 and a JSON file holding a cloud credential join
+ * `skipped`, with a warning.
  *
  * Paths are project-relative and POSIX-normalised so the wire format
  * matches the comparisons performed by the API regardless of host OS.
- * Content is already encoded as `projectFileEncoding` says: base64 for
- * assets, utf-8 verbatim for everything else.
  */
-export async function readAllProjectFiles(cwd: string): Promise<Map<string, string>> {
-	const out = new Map<string, string>();
-	let totalBytes = 0;
-	for (const file of await listProjectFiles(cwd)) {
-		const buffer = await readListedFile(cwd, file);
-		totalBytes += buffer.length;
-		if (totalBytes > PROJECT_MAX_TOTAL_BYTES) throw tooManyBytes(file.path);
-		out.set(
-			file.path,
-			buffer.toString(projectFileEncoding(file.path) === 'base64' ? 'base64' : 'utf-8')
-		);
+export async function readAllProjectFiles(cwd: string): Promise<ProjectFiles> {
+	const { files, skipped } = await listProjectFiles(cwd);
+	const contents = new Map<string, string>();
+	for (const file of files) {
+		const bytes = await readListedFile(cwd, file);
+		const read = wireContent(file.path, bytes);
+		if ('reason' in read) {
+			skipped.push({ path: file.path, reason: read.reason });
+			warnSkipped(cwd, { path: file.path, reason: read.reason });
+			continue;
+		}
+		contents.set(file.path, read.content);
 	}
-	return out;
+	return { contents, skipped };
 }
 
 /** Local project files the sync may send, with their byte hashes. */
@@ -247,6 +268,8 @@ export interface SyncableFiles {
 	hashes: Map<string, string>;
 	/** Files of the set no OS-portable draft path can hold: never sent, never deleted. */
 	nonPortable: string[];
+	/** Files of the set the cloud does not take (ADR-020): never sent, so the draft drops them. */
+	skipped: SkippedFile[];
 }
 
 /** `readAllProjectFiles` split into what the sync may send and what it leaves alone. */
@@ -254,7 +277,8 @@ export async function readSyncableFiles(cwd: string): Promise<SyncableFiles> {
 	const contents = new Map<string, string>();
 	const hashes = new Map<string, string>();
 	const nonPortable: string[] = [];
-	for (const [path, content] of await readAllProjectFiles(cwd)) {
+	const project = await readAllProjectFiles(cwd);
+	for (const [path, content] of project.contents) {
 		if (!isPortableProjectPath(path)) {
 			nonPortable.push(path);
 			continue;
@@ -262,7 +286,7 @@ export async function readSyncableFiles(cwd: string): Promise<SyncableFiles> {
 		contents.set(path, content);
 		hashes.set(path, hashContent(toProjectFileEntry(path, content)));
 	}
-	return { contents, hashes, nonPortable };
+	return { contents, hashes, nonPortable, skipped: project.skipped };
 }
 
 export interface ProjectSyncOutcome {
@@ -328,10 +352,22 @@ export interface ProjectSyncer {
 	/** Paths of the pending conflicts as of the last sync, sorted: left out until resolved. */
 	paused(): string[];
 	/**
+	 * As of the last sync: the files of the set it left out (ADR-020), and
+	 * the references of templates or the manifest to any of them, which the
+	 * commands report as an error.
+	 */
+	notSynchronised(): NotSynchronised;
+	/**
 	 * Puts paths back into the sync once `resolveConflicts` has resolved
 	 * them; a path still pending in the store is paused again by the next sync.
 	 */
 	resume(paths: string[]): void;
+}
+
+/** The files a sync left out, and the references to them. */
+export interface NotSynchronised {
+	skipped: SkippedFile[];
+	references: UnsyncedReference[];
 }
 
 /** Conflicts settled silently in a row before the sync gives up on retrying. */
@@ -437,6 +473,7 @@ function mockOfTemplate(path: string): string | null {
 export function createProjectSyncer(options: ProjectSyncerOptions): ProjectSyncer {
 	const { cwd, client, ctx, homeDir } = options;
 	let pausedPaths = new Set<string>();
+	let notSynchronised: NotSynchronised = { skipped: [], references: [] };
 	const namedNonPortable = new Set<string>();
 	const namedHeldBack = new Set<string>();
 	const onHeldBack =
@@ -562,7 +599,12 @@ export function createProjectSyncer(options: ProjectSyncerOptions): ProjectSynce
 		}
 
 		const result = await syncWithRetry({
-			syncFn: () => client.patchFiles(ctx.session, ctx.orgId, ctx.projectId, body),
+			syncFn: () =>
+				patchDraft(
+					(files) => client.prepareDraftUpload(ctx.session, ctx.orgId, ctx.projectId, files),
+					(staged) => client.patchFiles(ctx.session, ctx.orgId, ctx.projectId, staged),
+					body
+				),
 			signal: options.signal,
 			maxNetworkAttempts: options.maxNetworkAttempts,
 		});
@@ -593,6 +635,10 @@ export function createProjectSyncer(options: ProjectSyncerOptions): ProjectSynce
 		let { bases, pending } = await loadBases();
 		for (let round = 1; ; round++) {
 			const local = await readSyncableFiles(cwd);
+			notSynchronised = {
+				skipped: local.skipped,
+				references: await findUnsyncedReferences(cwd, local),
+			};
 			for (const path of local.nonPortable) {
 				if (namedNonPortable.has(path)) continue;
 				namedNonPortable.add(path);
@@ -646,6 +692,9 @@ export function createProjectSyncer(options: ProjectSyncerOptions): ProjectSynce
 		sync,
 		paused() {
 			return [...pausedPaths].sort();
+		},
+		notSynchronised() {
+			return notSynchronised;
 		},
 		resume(paths) {
 			for (const path of paths) pausedPaths.delete(path);

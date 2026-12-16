@@ -353,7 +353,7 @@ describe('poli clone', () => {
 		expect(await readdir(cwd)).toEqual([]);
 	});
 
-	it.each(['../x.html', '/abs.html', 'templates\\a\\a.html', 'templates/./a/a.html', 'notes.txt'])(
+	it.each(['../x.html', '/abs.html', 'templates\\a\\a.html', 'templates/./a/a.html', 'notes/x.txt'])(
 		'refuses a hostile path and leaves nothing (%s)',
 		async (hostile) => {
 			const draft = { ...baseDraft(), [hostile]: Buffer.from('<p>x</p>') };
@@ -390,26 +390,35 @@ describe('poli clone', () => {
 		expect(await readdir(cwd)).toEqual([]);
 	});
 
-	it('refuses a listing over 1000 files or 20 MiB', async () => {
+	it('refuses a listing over 1000 files', async () => {
 		const many = listing(baseDraft());
 		for (let i = many.length; i <= 1000; i++) {
 			many.push({ ...many[2]!, path: `partials/p${i}.html` });
 		}
 		expect(errorToExitCode(await failure(clone(baseDraft(), { files: many })))).toBe(3);
-
-		const big = listing(baseDraft()).concat(
-			[1, 2, 3, 4, 5].map((i) => ({
-				path: `assets/fonts/f${i}.woff2`,
-				size: 5 * 1024 * 1024,
-				sha256: '0'.repeat(64),
-				url: `https://files.example/big/${i}`,
-				expiresAt: '2099-01-01T00:00:00.000Z',
-			}))
-		);
-		const err = await failure(clone(baseDraft(), { files: big }));
-		expect(errorToExitCode(err)).toBe(3);
-		expect(err.message).toContain('20 MiB');
 		expect(await readdir(cwd)).toEqual([]);
+	});
+
+	it('clones a draft past the old 20 MiB ceiling, streaming each file to disk', async () => {
+		const draft = baseDraft();
+		const fonts = [1, 2, 3].map((i) => Buffer.alloc(9 * 1024 * 1024, i));
+		fonts.forEach((bytes, i) => (draft[`assets/fonts/f${i}.woff2`] = bytes));
+		draft['docs/notes.md'] = Buffer.from('# notes');
+
+		const result = await clone(draft);
+
+		expect(result.files).toBe(Object.keys(draft).length);
+		for (const [i, bytes] of fonts.entries()) {
+			// `equals`: a deep comparison of 9 MiB would take seconds.
+			expect((await readFile(join(cwd, 'invoices', 'assets', 'fonts', `f${i}.woff2`))).equals(bytes)).toBe(true);
+		}
+		expect(await readFile(join(cwd, 'invoices', 'docs', 'notes.md'), 'utf-8')).toBe('# notes');
+		// No temporary file is left beside them.
+		expect((await readdir(join(cwd, 'invoices', 'assets', 'fonts'))).sort()).toEqual([
+			'f0.woff2',
+			'f1.woff2',
+			'f2.woff2',
+		]);
 	});
 
 	it('refuses a draft without poli-page.json and writes nothing', async () => {
