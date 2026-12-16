@@ -100,7 +100,7 @@ describe('createProjectSyncer', () => {
 	 */
 	async function baseEverything(draft: FakeDraft): Promise<Record<string, DraftBase>> {
 		const files: Record<string, DraftBase> = {};
-		for (const [path, content] of await readAllProjectFiles(dir)) {
+		for (const [path, content] of (await readAllProjectFiles(dir)).contents) {
 			const server = `server ${path}`;
 			if (!draft.files.has(path)) draft.files.set(path, Buffer.from(server));
 			files[path] = { server: hex(server), local: hex(content) };
@@ -110,7 +110,7 @@ describe('createProjectSyncer', () => {
 	}
 
 	it('reads every syncable file with POSIX paths', async () => {
-		const files = await readAllProjectFiles(dir);
+		const files = (await readAllProjectFiles(dir)).contents;
 		expect([...files.keys()].sort()).toEqual([
 			'tailwind.css',
 			'templates/invoice/invoice.html',
@@ -529,15 +529,51 @@ describe('createProjectSyncer', () => {
 	});
 
 	it('skips files outside the accepted file set', async () => {
-		await writeFile(join(dir, 'new.json'), '{}');
-		await writeFile(join(dir, 'README.md'), '# notes');
+		await mkdir(join(dir, 'notes'));
+		await writeFile(join(dir, 'notes', 'new.json'), '{}');
+		await writeFile(join(dir, 'styles.css'), 'a{}');
+		await writeFile(join(dir, '.env'), 'TOKEN=x');
 		await writeFile(join(dir, 'templates', 'invoice', 'notes.md'), '# notes');
 
-		const files = await readAllProjectFiles(dir);
+		const files = (await readAllProjectFiles(dir)).contents;
 		expect([...files.keys()].sort()).toEqual([
 			'tailwind.css',
 			'templates/invoice/invoice.html',
 		]);
+	});
+
+	it('reads the text files, honouring .gitignore, and leaves out what the cloud refuses', async () => {
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		await mkdir(join(dir, 'docs', 'private'), { recursive: true });
+		await writeFile(join(dir, '.gitignore'), 'private/\nnotes-*.md\n!notes-keep.md\n');
+		await writeFile(join(dir, 'README.md'), '# notes é');
+		await writeFile(join(dir, 'notes-draft.md'), '# draft');
+		await writeFile(join(dir, 'notes-keep.md'), '# keep');
+		await writeFile(join(dir, 'docs', 'private', 'a.md'), '# private');
+		await writeFile(join(dir, 'docs', 'latin1.txt'), Buffer.from([0x63, 0x61, 0x66, 0xe9]));
+		await writeFile(join(dir, 'gcp.json'), '{ "type": "service_account", "private_key": "x" }');
+		try {
+			const { contents, skipped } = await readAllProjectFiles(dir);
+			expect([...contents.keys()].sort()).toEqual([
+				'.gitignore',
+				'README.md',
+				'notes-keep.md',
+				'tailwind.css',
+				'templates/invoice/invoice.html',
+			]);
+			expect(contents.get('README.md')).toBe('# notes é');
+			expect(skipped.sort((a, b) => (a.path < b.path ? -1 : 1))).toEqual([
+				{ path: 'docs/latin1.txt', reason: 'not-utf8' },
+				{ path: 'gcp.json', reason: 'credential' },
+				{ path: 'notes-draft.md', reason: 'ignored' },
+			]);
+			const messages = warn.mock.calls.map(([msg]) => String(msg)).join('\n');
+			expect(messages).toContain('docs/latin1.txt is not synchronised: it is not UTF-8 text');
+			expect(messages).toContain('gcp.json is not synchronised: it holds a cloud credential');
+			expect(messages).not.toContain('private');
+		} finally {
+			warn.mockRestore();
+		}
 	});
 
 	it('leaves out a non-image file of assets/images or assets/icons and names it once', async () => {
@@ -554,7 +590,7 @@ describe('createProjectSyncer', () => {
 		await writeFile(join(dir, 'assets', 'icons', 'x\u001b[2J.sh'), 'echo hi');
 
 		try {
-			const files = await readAllProjectFiles(dir);
+			const files = (await readAllProjectFiles(dir)).contents;
 			await readAllProjectFiles(dir);
 
 			expect([...files.keys()].sort()).toEqual([
@@ -599,22 +635,21 @@ describe('shouldIgnoreProjectPath — API allowlist', () => {
 		'partials/header.html',
 		'assets/fonts/dm-sans.woff2',
 		'assets/images/logo.svg',
+		'.gitignore',
+		'README.md',
+		'notes.txt',
+		'docs/setup.md',
 	])('syncs %s', (path) => {
 		expect(shouldIgnoreProjectPath(path)).toBe(false);
 	});
 
 	// The API refuses anything outside its allowlist with a 400, which fails
-	// the whole batch. `.gitignore` and `.prettierignore` are scaffolded by
-	// `poli init` itself, so every project carries them.
+	// the whole batch.
 	it.each([
-		'.gitignore',
-		'.prettierignore',
-		'README.md',
 		'.env',
 		'templates/invoice/invoice.json.scaffold.bak',
 		'styles.css',
-		'notes.txt',
-		'new.json',
+		'notes/todo.txt',
 		'templates/invoice/notes.md',
 		'assets/fonts/readme.txt',
 		'.poli/state.json',

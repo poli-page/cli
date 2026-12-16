@@ -112,11 +112,29 @@ describe('poli sync', () => {
 		await runSync({ json: true }, { cwd: dir, apiClient: client, homeDir: home });
 
 		expect(process.exitCode ?? 0).toBe(0);
-		expect(JSON.parse(out.join('\n'))).toEqual({ synced: 1, conflicts: [] });
+		expect(JSON.parse(out.join('\n'))).toEqual({ synced: 1, conflicts: [], skipped: [] });
 		expect(draft.files.get('partials/footer.html')?.toString()).toBe('<footer/>');
 		// Reconciled first: the files the draft already had were not sent again.
 		expect(draft.bodies).toHaveLength(1);
 		expect(draft.bodies[0].added.map((e) => e.path)).toEqual(['partials/footer.html']);
+	});
+
+	it('syncs the rest but exits 2 when a template names a file left out', async () => {
+		await sync();
+		await writeFile(join(dir, '.gitignore'), 'assets/images/private/\n');
+		await mkdir(join(dir, 'assets', 'images', 'private'), { recursive: true });
+		await writeFile(join(dir, 'assets', 'images', 'private', 'logo.png'), 'png');
+		await writeFile(join(dir, INVOICE), '<img poli-asset="images/private/logo.png">');
+		const { out, err } = captureOutput();
+
+		await runSync({ json: true }, { cwd: dir, apiClient: client, homeDir: home });
+
+		expect(process.exitCode).toBe(2);
+		// The invoice and .gitignore: a file left out by .gitignore is the user's choice, not a skip.
+		expect(JSON.parse(out.join('\n'))).toEqual({ synced: 2, conflicts: [], skipped: [] });
+		expect(draft.files.get(INVOICE)?.toString()).toContain('poli-asset');
+		expect(draft.files.has('assets/images/private/logo.png')).toBe(false);
+		expect(err.join('\n')).toContain(`assets/images/private/logo.png (named in ${INVOICE})`);
 	});
 
 	it('sync applies --keep-mine and --take-theirs', async () => {

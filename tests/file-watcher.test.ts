@@ -296,8 +296,8 @@ describe('createFileWatcher (sync set)', () => {
 		await writeFile(join(tempDir, 'dist', 'index.html'), 'x');
 		await writeFile(join(tempDir, '.poli', 'state.json'), '{}');
 		await writeFile(join(tempDir, 'templates', 'invoice', '.poli', 'cache.html'), 'x');
-		await writeFile(join(tempDir, 'README.md'), 'x');
-		await writeFile(join(tempDir, 'notes.txt'), 'x');
+		await writeFile(join(tempDir, 'styles.css'), 'x');
+		await writeFile(join(tempDir, '.env'), 'x');
 		await writeFile(join(tempDir, 'templates', 'invoice', 'notes.md'), 'x');
 		// Written last: its batch shows the writes above were seen and dropped.
 		await writeFile(join(tempDir, 'templates', 'invoice', 'invoice.html'), '<h1>v2</h1>');

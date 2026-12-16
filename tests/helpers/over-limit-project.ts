@@ -1,16 +1,14 @@
-import { mkdir, truncate, writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { PROJECT_MAX_TOTAL_BYTES } from '../../src/project-sync.js';
+import { PROJECT_MAX_FILES } from '../../src/project-sync.js';
 
-/**
- * Plants images that each pass the per-file limit but together pass the
- * project's total, as sparse files so the test writes almost nothing.
- */
-export async function plantImagesOverTotalLimit(projectDir: string): Promise<void> {
-	const images = join(projectDir, 'assets', 'images');
-	await mkdir(images, { recursive: true });
-	for (const name of ['a.png', 'b.png', 'c.png']) {
-		await writeFile(join(images, name), '');
-		await truncate(join(images, name), Math.ceil(PROJECT_MAX_TOTAL_BYTES / 3));
-	}
+/** Plants icons enough to pass the project's file limit, whatever the project already holds. */
+export async function plantFilesOverLimit(projectDir: string): Promise<void> {
+	const icons = join(projectDir, 'assets', 'icons');
+	await mkdir(icons, { recursive: true });
+	await Promise.all(
+		Array.from({ length: PROJECT_MAX_FILES + 1 }, (_, i) =>
+			writeFile(join(icons, `over-${i}.svg`), '<svg/>')
+		)
+	);
 }

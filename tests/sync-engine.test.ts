@@ -2,6 +2,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { createHash } from 'node:crypto';
 import { hashContent, syncWithRetry } from '../src/sync-engine.js';
 import { errorToExitCode } from '../src/exit-codes.js';
+import { UploadError } from '../src/staged-upload.js';
 import {
 	OrgMigratingError,
 	DraftConflictError,
@@ -25,14 +26,18 @@ describe('hashContent', () => {
 	it('hashes an asset by its bytes', () => {
 		const bytes = Buffer.from([0xff, 0xd8, 0xff, 0x00, 0x10]);
 		const expected = createHash('sha256').update(bytes).digest('hex');
-		expect(hashContent({ encoding: 'base64', content: bytes.toString('base64') })).toBe(expected);
+		expect(hashContent({ encoding: 'base64', content: bytes.toString('base64') })).toBe(
+			expected
+		);
 		expect(hashContent({ encoding: 'base64', content: bytes.toString('base64') })).not.toBe(
 			hashContent(utf8(bytes.toString('base64')))
 		);
 	});
 
 	it('hashes a text file by its UTF-8 bytes', () => {
-		const expected = createHash('sha256').update(Buffer.from('caf\u00e9', 'utf8')).digest('hex');
+		const expected = createHash('sha256')
+			.update(Buffer.from('caf\u00e9', 'utf8'))
+			.digest('hex');
 		expect(hashContent(utf8('caf\u00e9'))).toBe(expected);
 	});
 });
@@ -132,6 +137,19 @@ describe('syncWithRetry', () => {
 		expect(sleepFn).not.toHaveBeenCalled();
 	});
 
+	it('retries an upload whose request failed, not one storage refused', async () => {
+		const sleepFn = vi.fn();
+		const refused = new UploadError('Could not upload "a.png": HTTP 400.');
+		const syncFn = vi
+			.fn()
+			.mockRejectedValueOnce(new UploadError('Could not upload "a.png": failed.', true))
+			.mockRejectedValue(refused);
+
+		await expect(syncWithRetry({ syncFn, sleepFn })).rejects.toBe(refused);
+		expect(syncFn).toHaveBeenCalledTimes(2);
+		expect(sleepFn).toHaveBeenCalledTimes(1);
+	});
+
 	it('respects an abort signal between retries', async () => {
 		const sleepFn = vi.fn().mockResolvedValue(undefined);
 		const controller = new AbortController();
@@ -179,7 +197,9 @@ describe('syncWithRetry', () => {
 			expect(settled).toHaveBeenCalledWith('rejected');
 			expect(syncFn).toHaveBeenCalledTimes(5);
 			expect(err).toBeInstanceOf(Error);
-			expect((err as Error).message).toMatch(/could not reach the Poli Page API after 5 attempts/i);
+			expect((err as Error).message).toMatch(
+				/could not reach the Poli Page API after 5 attempts/i
+			);
 			expect((err as Error).cause).toBe(cause);
 			expect(errorToExitCode(err)).toBe(3);
 		});
@@ -191,18 +211,20 @@ describe('syncWithRetry', () => {
 				.mockRejectedValueOnce(new TypeError('fetch failed'))
 				.mockResolvedValue(fakeResult);
 
-			await expect(syncWithRetry({ syncFn, sleepFn, maxNetworkAttempts: 2 })).resolves.toEqual(
-				fakeResult
-			);
+			await expect(
+				syncWithRetry({ syncFn, sleepFn, maxNetworkAttempts: 2 })
+			).resolves.toEqual(fakeResult);
 		});
 
 		it('an abort during the backoff stops at once', async () => {
 			vi.useFakeTimers();
 			const controller = new AbortController();
 			const syncFn = vi.fn().mockRejectedValue(new TypeError('fetch failed'));
-			const run = syncWithRetry({ syncFn, signal: controller.signal, maxNetworkAttempts: 5 }).catch(
-				(err: unknown) => err
-			);
+			const run = syncWithRetry({
+				syncFn,
+				signal: controller.signal,
+				maxNetworkAttempts: 5,
+			}).catch((err: unknown) => err);
 			await vi.advanceTimersByTimeAsync(0);
 			expect(syncFn).toHaveBeenCalledTimes(1);
 

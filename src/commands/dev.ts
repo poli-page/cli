@@ -20,6 +20,7 @@ import {
 	UnresolvedConflictsError,
 	type ProjectSyncOutcome,
 } from '../project-sync.js';
+import { UnsyncedReferenceError } from '../unsynced-references.js';
 import { resolveConflicts, type Conflict } from '../draft-files.js';
 import {
 	findTemplate,
@@ -621,6 +622,13 @@ export async function startDevSession(
 		emit({ type: 'rendering', template });
 
 		try {
+			// The cloud would render this template without a file it names: say so instead.
+			const references = syncer
+				.notSynchronised()
+				.references.filter(
+					(r) => !r.from.startsWith('templates/') || r.from.startsWith(`templates/${template}/`)
+				);
+			if (references.length > 0) throw new UnsyncedReferenceError(references);
 			const { entry, data, locale } = await resolveRenderInput(template);
 			const buffer = await client.renderDraft(
 				draftAuthorization,

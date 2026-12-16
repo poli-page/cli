@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import {
+	ApiError,
 	DraftConflictError,
 	type ApiClient,
 	type DraftConflict,
@@ -15,6 +16,7 @@ function sha(bytes: Buffer): string {
 }
 
 const URL_PREFIX = 'https://files.example/draft/';
+const UPLOAD_PREFIX = 'https://uploads.example/';
 
 function mockOf(path: string): string | null {
 	const match = /^templates\/([^/]+)\/([^/]+)\.html$/.exec(path);
@@ -26,10 +28,12 @@ export interface FakeDraft {
 	files: Map<string, Buffer>;
 	/** Every `patchFiles` body received, conflicting ones included. */
 	bodies: PatchFilesBody[];
-	/** `listDraftFiles` and `patchFiles` as the API answers them. */
-	api: Pick<ApiClient, 'listDraftFiles' | 'patchFiles'>;
-	/** Serves the listing's URLs; stub it as the global `fetch`. */
+	/** `listDraftFiles`, `prepareDraftUpload` and `patchFiles` as the API answers them. */
+	api: Pick<ApiClient, 'listDraftFiles' | 'patchFiles' | 'prepareDraftUpload'>;
+	/** Serves the listing's URLs and takes the staged `PUT`s; stub it as the global `fetch`. */
 	fetch: typeof fetch;
+	/** Every staged upload prepared, by id: the declared files and the bytes `PUT` so far. */
+	uploads: Map<string, { declared: Map<string, string>; staged: Map<string, Buffer> }>;
 	/** Answer a sync with no hashes, as an API from before the bases. */
 	legacyAnswers: boolean;
 }
@@ -45,12 +49,30 @@ export function createFakeDraft(initial: Record<string, string | Buffer> = {}): 
 		files.set(path, Buffer.isBuffer(content) ? content : Buffer.from(content));
 	}
 	const bodies: PatchFilesBody[] = [];
+	const uploads: FakeDraft['uploads'] = new Map();
 
 	const draft: FakeDraft = {
 		files,
 		bodies,
+		uploads,
 		legacyAnswers: false,
 		api: {
+			async prepareDraftUpload(_session, _orgId, _projectId, declared) {
+				const uploadId = `upload-${uploads.size + 1}`;
+				uploads.set(uploadId, {
+					declared: new Map(declared.map((f) => [f.path, f.sha256])),
+					staged: new Map(),
+				});
+				return {
+					uploadId,
+					reused: [],
+					files: declared.map((f) => ({
+						path: f.path,
+						url: `${UPLOAD_PREFIX}${uploadId}/${encodeURIComponent(f.path)}`,
+						headers: { 'Content-Length': String(f.size) },
+					})),
+				};
+			},
 			async listDraftFiles(): Promise<DraftFile[]> {
 				return [...files]
 					.sort(([a], [b]) => (a < b ? -1 : 1))
@@ -71,7 +93,7 @@ export function createFakeDraft(initial: Record<string, string | Buffer> = {}): 
 					const remote = current ? sha(current) : null;
 					if (remote !== base) conflicts.push({ path, remoteSha256: remote });
 				};
-				for (const entry of [...body.added, ...body.modified])
+				for (const entry of [...body.added, ...body.modified, ...(body.files ?? [])])
 					check(entry.path, entry.baseSha256);
 				for (const entry of body.deleted) {
 					if (typeof entry !== 'string') check(entry.path, entry.baseSha256);
@@ -82,6 +104,21 @@ export function createFakeDraft(initial: Record<string, string | Buffer> = {}): 
 						conflicts,
 					});
 				}
+				const upload = body.uploadId === undefined ? undefined : uploads.get(body.uploadId);
+				if (body.uploadId !== undefined && !upload) {
+					throw new ApiError('UPLOAD_NOT_FOUND', 404, 'Upload not found');
+				}
+				for (const f of body.files ?? []) {
+					const bytes = upload!.staged.get(f.path);
+					if (
+						upload!.declared.get(f.path) !== f.sha256 ||
+						!bytes ||
+						sha(bytes) !== f.sha256
+					) {
+						throw new ApiError('UPLOAD_FILE_MISSING', 409, `Not uploaded: ${f.path}`);
+					}
+				}
+				if (body.uploadId !== undefined) uploads.delete(body.uploadId);
 				const written: Array<{ path: string; sha256: string }> = [];
 				for (const entry of [...body.added, ...body.modified]) {
 					const bytes = Buffer.from(
@@ -90,6 +127,10 @@ export function createFakeDraft(initial: Record<string, string | Buffer> = {}): 
 					);
 					files.set(entry.path, bytes);
 					written.push({ path: entry.path, sha256: sha(bytes) });
+				}
+				for (const f of body.files ?? []) {
+					files.set(f.path, upload!.staged.get(f.path)!);
+					written.push({ path: f.path, sha256: f.sha256 });
 				}
 				for (const entry of body.deleted) {
 					const path = typeof entry === 'string' ? entry : entry.path;
@@ -104,8 +145,15 @@ export function createFakeDraft(initial: Record<string, string | Buffer> = {}): 
 				return { syncedAt, files: draft.legacyAnswers ? [] : written };
 			},
 		},
-		fetch: (async (input: string | URL | Request) => {
+		fetch: (async (input: string | URL | Request, init?: RequestInit) => {
 			const url = String(input instanceof Request ? input.url : input);
+			if (init?.method === 'PUT' && url.startsWith(UPLOAD_PREFIX)) {
+				const [uploadId, path] = url.slice(UPLOAD_PREFIX.length).split('/');
+				const upload = uploads.get(uploadId!);
+				if (!upload) return new Response('expired', { status: 403 });
+				upload.staged.set(decodeURIComponent(path!), Buffer.from(init.body as Buffer));
+				return new Response(null, { status: 200 });
+			}
 			const bytes = files.get(decodeURIComponent(url.slice(URL_PREFIX.length)));
 			if (!url.startsWith(URL_PREFIX) || !bytes)
 				return new Response('missing', { status: 404 });
@@ -136,7 +184,7 @@ export function withFakeDraft(draft: FakeDraft, overrides: Partial<ApiClient>): 
 
 /** Puts the folder's project files in the draft, as a sync would have left them. */
 export async function mirrorFolder(draft: FakeDraft, dir: string): Promise<void> {
-	for (const [path, content] of await readAllProjectFiles(dir)) {
+	for (const [path, content] of (await readAllProjectFiles(dir)).contents) {
 		const entry = toProjectFileEntry(path, content);
 		draft.files.set(
 			path,
