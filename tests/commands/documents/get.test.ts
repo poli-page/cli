@@ -2,7 +2,11 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { executeDocumentsGet, printDescriptor } from '../../../src/commands/documents/get.js';
+import {
+	executeDocumentsGet,
+	printDescriptor,
+	printExpiryWarning,
+} from '../../../src/commands/documents/get.js';
 import { seedSession } from '../../helpers/session.js';
 import {
 	DocumentNotFoundError,
@@ -195,26 +199,74 @@ describe('printDescriptor', () => {
 		vi.restoreAllMocks();
 	});
 
-	it('prints the environment and no version', () => {
+	const plain = (s: string): string => s;
+	const chalk = {
+		green: plain,
+		cyan: plain,
+		yellow: plain,
+		red: plain,
+		gray: plain,
+		bold: plain,
+		dim: plain,
+	};
+
+	function capture(stream: 'log' | 'error'): string[] {
 		const lines: string[] = [];
-		vi.spyOn(console, 'log').mockImplementation((line?: unknown) => {
+		vi.spyOn(console, stream).mockImplementation((line?: unknown) => {
 			lines.push(String(line ?? ''));
 		});
-		const plain = (s: string): string => s;
-		const chalk = {
-			green: plain,
-			cyan: plain,
-			yellow: plain,
-			red: plain,
-			gray: plain,
-			bold: plain,
-			dim: plain,
-		};
+		return lines;
+	}
+
+	it('prints the environment and no version', () => {
+		const lines = capture('log');
 
 		printDescriptor(fakeDoc, chalk);
 
 		expect(lines).toContain('  Template:    invoice');
 		expect(lines).toContain('  Environment: production');
 		expect(lines.join('\n')).not.toMatch(/version|draft|\bv\d/i);
+	});
+
+	it('prints Storage: with the deletion date for an ephemeral document', () => {
+		const lines = capture('log');
+		const deleteAfter = '2026-04-22T14:32:18.000Z';
+
+		printDescriptor({ ...fakeDoc, storage: 'ephemeral', deleteAfter }, chalk);
+
+		expect(lines).toContain(
+			`  Storage:     ephemeral, deleted after ${new Date(deleteAfter).toLocaleString()}`
+		);
+	});
+
+	it('prints Storage: permanent for a permanent document', () => {
+		const lines = capture('log');
+
+		printDescriptor({ ...fakeDoc, storage: 'permanent', deleteAfter: null }, chalk);
+
+		expect(lines).toContain('  Storage:     permanent');
+	});
+
+	it('prints no Storage: line when the API sent no storage', () => {
+		const lines = capture('log');
+
+		printDescriptor(fakeDoc, chalk);
+
+		expect(lines.some((line) => line.includes('Storage:'))).toBe(false);
+	});
+
+	it('warns on stderr, not stdout, when the document is deleted in less than 5 minutes', () => {
+		const out = capture('log');
+		const err = capture('error');
+		const deleteAfter = new Date(Date.now() + 3 * 60_000).toISOString();
+
+		printExpiryWarning({ ...fakeDoc, storage: 'ephemeral', deleteAfter }, chalk);
+		printExpiryWarning({ ...fakeDoc, storage: 'permanent', deleteAfter: null }, chalk);
+
+		expect(out).toEqual([]);
+		expect(err).toHaveLength(1);
+		expect(err[0]).toMatch(
+			/^⚠ This document is deleted in 3 minutes \(.+\); download it now\.$/
+		);
 	});
 });

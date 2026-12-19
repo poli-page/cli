@@ -118,6 +118,7 @@ export function errorToExitCode(err: unknown): ExitCodeValue {
 		if (
 			err instanceof MissingOrgContextError ||
 			err instanceof DocumentNotFoundError ||
+			err instanceof DocumentGoneError ||
 			err instanceof ProofNotAvailableError ||
 			err instanceof ProjectNotFoundError ||
 			err instanceof EnvironmentNotFoundError ||
@@ -131,12 +132,6 @@ export function errorToExitCode(err: unknown): ExitCodeValue {
 
 		// Network / API blanket — anything else from the API.
 		if (err instanceof ApiError || err instanceof OrgMigratingError) {
-			return ExitCode.NETWORK_OR_API_ERROR;
-		}
-
-		// Document gone is a transient API-level state; treat as API error
-		// rather than user mistake.
-		if (err instanceof DocumentGoneError) {
 			return ExitCode.NETWORK_OR_API_ERROR;
 		}
 	}

@@ -12,6 +12,7 @@ import { errorToExitCode } from '../../exit-codes.js';
 import { shouldEmitJson } from '../../output.js';
 import { resolveInside, resolveWritable, safeWriteFile } from '../../security/paths.js';
 import { assertDocumentId } from './document-id.js';
+import { documentErrorMessage } from '../../document-expiry.js';
 import { startSpinner } from '../../spinner.js';
 
 export interface DocumentsThumbnailsOptions {
@@ -174,14 +175,11 @@ export function registerDocumentsThumbnailsCommand(documents: Command): void {
 						chalk.green(`${results.length} thumbnail(s) generated:\n${summary}`)
 					);
 				} catch (err) {
+					const message = chalk.red(documentErrorMessage(id, err, 'Thumbnails failed'));
 					if (spinner) {
-						spinner.fail(
-							chalk.red(err instanceof Error ? err.message : 'Thumbnails failed')
-						);
+						spinner.fail(message);
 					} else {
-						console.error(
-							chalk.red(err instanceof Error ? err.message : 'Thumbnails failed')
-						);
+						console.error(message);
 					}
 					process.exitCode = errorToExitCode(err);
 				}

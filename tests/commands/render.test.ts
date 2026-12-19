@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdir, mkdtemp, rm, stat, readFile, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,6 +10,7 @@ import {
 	executeRender,
 	parseTemplateSpec,
 	formatRenderJson,
+	printRenderSummary,
 	renderLabel,
 } from '../../src/commands/render.js';
 import { seedSession } from '../helpers/session.js';
@@ -135,6 +136,102 @@ describe('formatRenderJson', () => {
 			environment: 'draft',
 			outputPath: '/tmp/invoice.pdf',
 		});
+	});
+});
+
+describe('printRenderSummary', () => {
+	const plain = (s: string): string => s;
+	const chalk = {
+		green: plain,
+		cyan: plain,
+		yellow: plain,
+		red: plain,
+		gray: plain,
+		bold: plain,
+		dim: plain,
+	};
+	let out: string[];
+	let err: string[];
+
+	beforeEach(() => {
+		out = [];
+		err = [];
+		vi.spyOn(console, 'log').mockImplementation((line?: unknown) =>
+			out.push(String(line ?? ''))
+		);
+		vi.spyOn(console, 'error').mockImplementation((line?: unknown) =>
+			err.push(String(line ?? ''))
+		);
+	});
+
+	afterEach(() => {
+		vi.restoreAllMocks();
+	});
+
+	it('follows an environment render with its Storage: line', () => {
+		const deleteAfter = '2026-04-22T14:32:18.000Z';
+		printRenderSummary(
+			'invoice',
+			{
+				kind: 'environment',
+				descriptor: makeFakeDescriptor({
+					environment: 'sandbox',
+					storage: 'ephemeral',
+					deleteAfter,
+				}),
+				outputPath: '/tmp/invoice.pdf',
+			},
+			chalk
+		);
+		expect(out).toEqual([
+			'✓ Rendered invoice@sandbox → /tmp/invoice.pdf',
+			`  Storage: ephemeral, deleted after ${new Date(deleteAfter).toLocaleString()}`,
+		]);
+		expect(err).toEqual([]);
+	});
+
+	it('prints Storage: after the PDF URL with --no-download', () => {
+		printRenderSummary(
+			'invoice',
+			{
+				kind: 'environment',
+				descriptor: makeFakeDescriptor({
+					environment: 'live',
+					storage: 'permanent',
+					deleteAfter: null,
+				}),
+			},
+			chalk
+		);
+		expect(out.at(-1)).toBe('  Storage: permanent');
+		expect(out.at(-2)).toMatch(/^ {2}PDF URL: /);
+	});
+
+	it('warns on stderr when the document is deleted in less than 5 minutes', () => {
+		printRenderSummary(
+			'invoice',
+			{
+				kind: 'environment',
+				descriptor: makeFakeDescriptor({
+					storage: 'ephemeral',
+					deleteAfter: new Date(Date.now() + 60_000).toISOString(),
+				}),
+				outputPath: '/tmp/invoice.pdf',
+			},
+			chalk
+		);
+		expect(err).toHaveLength(1);
+		expect(err[0]).toMatch(/^⚠ This document is deleted in 1 minute \(/);
+	});
+
+	it('prints neither for the draft, which stores nothing', () => {
+		printRenderSummary(
+			'invoice',
+			{ kind: 'draft', template: 'invoice', outputPath: '/tmp/i.pdf' },
+			chalk
+		);
+		expect(out).toEqual(['✓ Rendered invoice@draft → /tmp/i.pdf']);
+		expect(err).toEqual([]);
 	});
 });
 

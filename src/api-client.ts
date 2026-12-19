@@ -603,7 +603,12 @@ export interface DocumentDescriptor {
 	locale: string | null;
 	metadata: Record<string, unknown>;
 	presignedPdfUrl: string;
+	/** The presigned URL's expiry (15 minutes at most, or `deleteAfter` when sooner), not the document's. */
 	expiresAt: string;
+	/** Whether the document expires (api-spec §12.1). Absent from an API older than document expiry. */
+	storage?: 'ephemeral' | 'permanent';
+	/** When an ephemeral document is deleted for good; `null` for a permanent one. */
+	deleteAfter?: string | null;
 }
 
 export type DocumentState = 'available' | 'deleted' | 'expired';

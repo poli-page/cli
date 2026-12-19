@@ -13,6 +13,8 @@ import { resolveAuth, SESSION_IGNORED_HINT, type AuthContext } from '../auth.js'
 import { isValidEnvironmentName } from '../environment-name.js';
 import { UsageError, errorToExitCode } from '../exit-codes.js';
 import { shouldEmitJson } from '../output.js';
+import { storageLabel } from '../document-expiry.js';
+import { printExpiryWarning, type ChalkLike } from './documents/get.js';
 import { formatOrientationSlug } from '../format-resolver.js';
 import { resolveWritable, safeWriteFile } from '../security/paths.js';
 
@@ -313,6 +315,32 @@ export function formatRenderJson(result: RenderResult): unknown {
 	return result.descriptor;
 }
 
+/**
+ * The human summary of a render on stdout: the `✓` line, the PDF URL with
+ * `--no-download`, and for a stored document its `Storage:` line and the
+ * expiry warning on stderr (cli-spec §5). The draft stores nothing.
+ */
+export function printRenderSummary(name: string, result: RenderResult, chalk: ChalkLike): void {
+	if (result.kind === 'draft') {
+		console.log(chalk.green(`✓ Rendered ${renderLabel(name, DRAFT)} → ${result.outputPath}`));
+		return;
+	}
+	const label = renderLabel(name, result.descriptor.environment);
+	if (result.outputPath) {
+		console.log(chalk.green(`✓ Rendered ${label} → ${result.outputPath}`));
+	} else {
+		console.log(
+			chalk.green(
+				`✓ Document ${chalk.bold(result.descriptor.documentId)} ${label} (no download)`
+			)
+		);
+		console.log(`  ${chalk.dim('PDF URL:')} ${chalk.cyan(result.descriptor.presignedPdfUrl)}`);
+	}
+	const storage = storageLabel(result.descriptor);
+	if (storage) console.log(`  ${chalk.dim('Storage:')} ${storage}`);
+	printExpiryWarning(result.descriptor, chalk);
+}
+
 async function defaultFetchPdf(url: string): Promise<Buffer> {
 	const response = await fetch(url);
 	if (!response.ok) {
@@ -353,28 +381,11 @@ export function registerRenderCommand(program: Command) {
 				// Never both — picking one keeps stdout clean for either consumer.
 				if (shouldEmitJson(opts)) {
 					console.log(JSON.stringify(formatRenderJson(result), null, 2));
+					if (result.kind === 'environment') printExpiryWarning(result.descriptor, chalk);
 					return;
 				}
 
-				if (result.kind === 'draft') {
-					console.log(
-						chalk.green(`✓ Rendered ${renderLabel(name, DRAFT)} → ${result.outputPath}`)
-					);
-					return;
-				}
-				const label = renderLabel(name, result.descriptor.environment);
-				if (result.outputPath) {
-					console.log(chalk.green(`✓ Rendered ${label} → ${result.outputPath}`));
-				} else {
-					console.log(
-						chalk.green(
-							`✓ Document ${chalk.bold(result.descriptor.documentId)} ${label} (no download)`
-						)
-					);
-					console.log(
-						`  ${chalk.dim('PDF URL:')} ${chalk.cyan(result.descriptor.presignedPdfUrl)}`
-					);
-				}
+				printRenderSummary(name, result, chalk);
 			} catch (error) {
 				console.error(
 					chalk.red(error instanceof Error ? error.message : 'Rendering failed')

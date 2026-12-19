@@ -7,6 +7,7 @@ import {
 	OrgMigratingError,
 	ThumbnailsNotAvailableError,
 	DocumentNotFoundError,
+	DocumentGoneError,
 	ProofNotAvailableError,
 	ApiError,
 	EnvironmentProtectedError,
@@ -71,6 +72,10 @@ describe('errorToExitCode', () => {
 		expect(errorToExitCode(new OrgMigratingError('migrating'))).toBe(
 			ExitCode.NETWORK_OR_API_ERROR
 		);
+	});
+
+	it('returns INVALID_USAGE (2) for DocumentGoneError, like a document not found', () => {
+		expect(errorToExitCode(new DocumentGoneError('gone'))).toBe(ExitCode.INVALID_USAGE);
 	});
 
 	it('returns INVALID_USAGE (2) for DocumentNotFoundError', () => {
