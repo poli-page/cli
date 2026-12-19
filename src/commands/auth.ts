@@ -45,7 +45,7 @@ export interface DeviceLoginOptions {
 	onEnvVarInfo?: (message: string) => void;
 	/**
 	 * The API URL to store in credentials after a successful login, so later
-	 * runs target it without `--api-url` (develop relies on this). Only one
+	 * runs target it without `--api-url`. Only one
 	 * the user chose: a URL taken from a manifest must never become the
 	 * default for every later command. It must be the API this login talks
 	 * to (POLI_API_URL), or the stored apiUrl and origin would disagree.

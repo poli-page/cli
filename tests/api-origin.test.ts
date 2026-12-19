@@ -74,7 +74,7 @@ describe('assertTrustedApiOrigin', () => {
 	it.each([
 		['https://api.poli.page', 'https://api.poli.page'],
 		['https://api.poli.page/', 'https://api.poli.page'],
-		['https://api-develop.poli.page', 'https://api-develop.poli.page'],
+		['https://api.other.poli.page', 'https://api.other.poli.page'],
 		['https://poli.page', 'https://poli.page'],
 		['https://api.poli.page:443', 'https://api.poli.page'],
 	])('accepts %s', (url, origin) => {
@@ -128,7 +128,7 @@ describe('assertVerificationUrl', () => {
 	it.each([
 		['https://app.poli.page/auth/device?code=AB', 'https://api.poli.page'],
 		['https://poli.page/device', 'https://api.poli.page'],
-		['https://app-develop.poli.page/device', 'https://api-develop.poli.page'],
+		['https://app.other.poli.page/device', 'https://api.other.poli.page'],
 		['http://localhost:3000/device', 'http://127.0.0.1:8787'],
 		['https://127.0.0.1:3000/device', 'http://localhost:8787'],
 	])('opens %s for the API %s', (url, api) => {
@@ -241,7 +241,7 @@ describe('the stored session is bound to the origin that issued it', () => {
 
 	it('a file without origin is the default origin: refused elsewhere', async () => {
 		await seedSession(SESSION, fakeHome);
-		vi.stubEnv('POLI_API_URL', 'https://api-develop.poli.page');
+		vi.stubEnv('POLI_API_URL', 'https://api.other.poli.page');
 		await expect(
 			resolveAuth({
 				manifestOrgId: '0e89d99e-1516-4b48-baa1-f49e660ad1c1',
@@ -260,15 +260,15 @@ describe('the stored session is bound to the origin that issued it', () => {
 	});
 
 	it('a session for origin A is refused for origin B', async () => {
-		await seedSession({ ...SESSION, origin: 'https://api-develop.poli.page' }, fakeHome);
+		await seedSession({ ...SESSION, origin: 'https://api.other.poli.page' }, fakeHome);
 		vi.stubEnv('POLI_API_URL', 'https://api.poli.page');
 		await expect(
 			resolveAuth({
 				manifestOrgId: '0e89d99e-1516-4b48-baa1-f49e660ad1c1',
 				homeDir: fakeHome,
 			})
-		).rejects.toThrow(/issued by https:\/\/api-develop\.poli\.page/);
-		vi.stubEnv('POLI_API_URL', 'https://api-develop.poli.page');
+		).rejects.toThrow(/issued by https:\/\/api\.other\.poli\.page/);
+		vi.stubEnv('POLI_API_URL', 'https://api.other.poli.page');
 		await expect(
 			resolveAuth({
 				manifestOrgId: '0e89d99e-1516-4b48-baa1-f49e660ad1c1',
@@ -280,17 +280,17 @@ describe('the stored session is bound to the origin that issued it', () => {
 	});
 
 	it('getSessionToken refuses a session issued by another origin', async () => {
-		await seedSession({ ...SESSION, origin: 'https://api-develop.poli.page' }, fakeHome);
+		await seedSession({ ...SESSION, origin: 'https://api.other.poli.page' }, fakeHome);
 		vi.stubEnv('POLI_API_URL', '');
 		await expect(getSessionToken(fakeHome)).rejects.toThrow(
 			expect.objectContaining({ exitCode: ExitCode.NOT_AUTHENTICATED })
 		);
-		vi.stubEnv('POLI_API_URL', 'https://api-develop.poli.page');
+		vi.stubEnv('POLI_API_URL', 'https://api.other.poli.page');
 		await expect(getSessionToken(fakeHome)).resolves.toBe('session-token-abc');
 	});
 
 	it('poli login stores the issuing origin', async () => {
-		vi.stubEnv('POLI_API_URL', 'https://api-develop.poli.page');
+		vi.stubEnv('POLI_API_URL', 'https://api.other.poli.page');
 		const client = createFakeApiClient({
 			deviceRequest: async () => ({
 				deviceCode: 'dc',
@@ -307,7 +307,7 @@ describe('the stored session is bound to the origin that issued it', () => {
 			getOrganizations: async () => [],
 		});
 		await executeDeviceLogin({ apiClient: client, homeDir: fakeHome, openUrl: async () => {} });
-		expect((await readCredentials(fakeHome))?.origin).toBe('https://api-develop.poli.page');
+		expect((await readCredentials(fakeHome))?.origin).toBe('https://api.other.poli.page');
 	});
 });
 
@@ -404,12 +404,12 @@ describe('poli commands and the API URL', () => {
 
 	it('honours cloud.apiUrl when it equals the stored URL', async () => {
 		await seedSession(
-			{ ...SESSION, apiUrl: 'https://api-develop.poli.page', origin: 'https://api-develop.poli.page' },
+			{ ...SESSION, apiUrl: 'https://api.other.poli.page', origin: 'https://api.other.poli.page' },
 			fakeHome
 		);
-		await linkProject('https://api-develop.poli.page');
+		await linkProject('https://api.other.poli.page');
 		await poli('whoami');
-		expect(fetchedUrls).toEqual(['https://api-develop.poli.page/v1/me']);
+		expect(fetchedUrls).toEqual(['https://api.other.poli.page/v1/me']);
 		expect(errors).toEqual([]);
 	});
 
@@ -481,7 +481,7 @@ describe('poli commands and the API URL', () => {
 
 	it('poli link never lists organizations with a session from another origin', async () => {
 		await seedSession(SESSION, fakeHome);
-		await poli('--api-url', 'https://api-develop.poli.page', 'link');
+		await poli('--api-url', 'https://api.other.poli.page', 'link');
 		expect(fetchedUrls).toEqual([]);
 		expect(process.exitCode).toBe(ExitCode.NOT_AUTHENTICATED);
 	});

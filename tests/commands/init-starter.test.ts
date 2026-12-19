@@ -231,7 +231,7 @@ describe('poli init --starter', () => {
 		vi.stubEnv('POLI_API_URL', '');
 		await seedSession(
 			{
-				origin: 'https://api-develop.poli.page',
+				origin: 'https://api.other.poli.page',
 				session: 'sess',
 				user: { id: 'u', name: 'X', email: 'x@x.com' },
 			},
@@ -245,7 +245,7 @@ describe('poli init --starter', () => {
 				fetcher: makeFetcher([]),
 				apiClient: makeClient([], undefined, calls),
 			})
-		).rejects.toThrow(/issued by https:\/\/api-develop\.poli\.page/);
+		).rejects.toThrow(/issued by https:\/\/api\.other\.poli\.page/);
 		expect(calls).toEqual([]);
 		vi.unstubAllEnvs();
 	});

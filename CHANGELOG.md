@@ -430,13 +430,13 @@ Plus version `track` support for the hotfix workflow.
 ## [0.4.1] — 2026-05-07
 
 UX patch built from real-world testing of 0.4.0. Three fixes that
-made the CLI hard to use against the develop environment.
+made the CLI hard to use.
 
 ### Changed
 - **Network errors now show what failed.** Node's fetch surfaces low-level
   network failures as `TypeError: fetch failed`, hiding the real cause.
   The CLI now unwraps the `cause` and prints the URL that was tried plus
-  the underlying reason (e.g. `getaddrinfo ENOTFOUND api-develop.poli.page`).
+  the underlying reason (e.g. `getaddrinfo ENOTFOUND api.poli.page`).
 - **`poli whoami` now works from anywhere.** Previously, in session mode,
   it required a linked project (because `/v1/me` needs `X-Poli-Org-Id`).
   When called outside a linked project, it now falls back to listing the

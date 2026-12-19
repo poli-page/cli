@@ -417,7 +417,7 @@ describe('api-client error mapping', () => {
 		});
 	});
 
-	describe('real API responses (tests/fixtures/api-error-responses.json, captured from api-develop)', () => {
+	describe('real API responses (tests/fixtures/api-error-responses.json, captured from the API)', () => {
 		it.each(realResponses.responses.map((r) => [r.name, r] as const))(
 			'%s',
 			async (_name, fixture) => {
