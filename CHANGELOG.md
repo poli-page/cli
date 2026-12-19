@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **`poli render name@<environment>` and `poli documents get` show when a document is deleted.** A `Storage:` line reads `ephemeral, deleted after <local date>` or `permanent`, from the descriptor's `storage` and `deleteAfter` (poli-page/poli-page#3040); `--json` passes both fields through. When the deletion is less than 5 minutes away, a `⚠` line on stderr says to download it now; the exit code stays `0`. The draft stores nothing and prints neither. (#113)
+
+### Changed
+- **Behaviour change: a `410 DOCUMENT_GONE` exits `2`, not `3`,** like a document not found, and `poli documents get`, `preview` and `thumbnails` print `Document <id> expired or was deleted.` (with the date when the API sends a `deleteAfter` that has passed). (#113)
+
 ## [0.17.0] - 2026-12-16
 
 ### Added

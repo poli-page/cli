@@ -4,6 +4,13 @@ import { readCloudLink } from '../../manifest.js';
 import { createApiClient, type ApiClient, type DocumentDescriptor } from '../../api-client.js';
 import { errorToExitCode } from '../../exit-codes.js';
 import { shouldEmitJson } from '../../output.js';
+import {
+	documentErrorMessage,
+	localDate,
+	printExpiryWarning,
+	storageLabel,
+	type ChalkLike,
+} from '../../document-expiry.js';
 
 export interface DocumentsGetOptions {
 	cwd?: string;
@@ -48,23 +55,23 @@ export function registerDocumentsGetCommand(documents: Command): void {
 				// Pipe / --json / non-TTY → JSON. TTY → human summary. Never both.
 				if (shouldEmitJson(opts)) {
 					console.log(JSON.stringify(doc, null, 2));
-					return;
+				} else {
+					printDescriptor(doc, chalk);
 				}
-				printDescriptor(doc, chalk);
+				printExpiryWarning(doc, chalk);
 			} catch (err) {
-				const msg = err instanceof Error ? err.message : 'documents get failed';
-				console.log(chalk.red(msg));
+				console.log(chalk.red(documentErrorMessage(id, err, 'documents get failed')));
 				process.exitCode = errorToExitCode(err);
 			}
 		});
 }
 
-type ChalkFn = (s: string) => string;
-export type ChalkLike = Record<'green' | 'cyan' | 'yellow' | 'red' | 'gray' | 'bold' | 'dim', ChalkFn>;
+export type { ChalkLike } from '../../document-expiry.js';
 
 export function printDescriptor(doc: DocumentDescriptor, chalk: ChalkLike): void {
-	const created = new Date(doc.createdAt).toLocaleString();
-	const expires = new Date(doc.expiresAt).toLocaleString();
+	const created = localDate(doc.createdAt);
+	const expires = localDate(doc.expiresAt);
+	const storage = storageLabel(doc);
 	const tplLabel = doc.templateSlug ?? '(unknown)';
 	const orientationLabel = doc.orientation ?? '';
 
@@ -76,6 +83,7 @@ export function printDescriptor(doc: DocumentDescriptor, chalk: ChalkLike): void
 	console.log(`  Size:        ${formatBytes(doc.sizeBytes)}`);
 	console.log(`  Created:     ${created}`);
 	console.log(`  Expires:     ${expires}`);
+	if (storage) console.log(`  Storage:     ${storage}`);
 	console.log('');
 	console.log(`  PDF URL: ${chalk.cyan(doc.presignedPdfUrl)}`);
 

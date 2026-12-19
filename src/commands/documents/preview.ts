@@ -8,6 +8,7 @@ import { errorToExitCode } from '../../exit-codes.js';
 import { shouldEmitJson } from '../../output.js';
 import { safeWriteFile } from '../../security/paths.js';
 import { assertDocumentId } from './document-id.js';
+import { documentErrorMessage } from '../../document-expiry.js';
 
 const PREVIEW_CSP =
 	"default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; font-src data:; form-action 'none'; base-uri 'none'";
@@ -190,9 +191,7 @@ export function registerDocumentsPreviewCommand(documents: Command): void {
 						)
 					);
 				} catch (err) {
-					console.error(
-						chalk.red(err instanceof Error ? err.message : 'Preview failed')
-					);
+					console.error(chalk.red(documentErrorMessage(id, err, 'Preview failed')));
 					process.exitCode = errorToExitCode(err);
 				}
 			}
