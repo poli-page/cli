@@ -13,8 +13,7 @@ import { resolveAuth, SESSION_IGNORED_HINT, type AuthContext } from '../auth.js'
 import { isValidEnvironmentName } from '../environment-name.js';
 import { UsageError, errorToExitCode } from '../exit-codes.js';
 import { shouldEmitJson } from '../output.js';
-import { storageLabel } from '../document-expiry.js';
-import { printExpiryWarning, type ChalkLike } from './documents/get.js';
+import { printExpiryWarning, storageLabel, type ChalkLike } from '../document-expiry.js';
 import { formatOrientationSlug } from '../format-resolver.js';
 import { resolveWritable, safeWriteFile } from '../security/paths.js';
 

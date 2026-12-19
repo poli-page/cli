@@ -6,9 +6,10 @@ import { errorToExitCode } from '../../exit-codes.js';
 import { shouldEmitJson } from '../../output.js';
 import {
 	documentErrorMessage,
-	expiryWarning,
 	localDate,
+	printExpiryWarning,
 	storageLabel,
+	type ChalkLike,
 } from '../../document-expiry.js';
 
 export interface DocumentsGetOptions {
@@ -65,8 +66,7 @@ export function registerDocumentsGetCommand(documents: Command): void {
 		});
 }
 
-type ChalkFn = (s: string) => string;
-export type ChalkLike = Record<'green' | 'cyan' | 'yellow' | 'red' | 'gray' | 'bold' | 'dim', ChalkFn>;
+export type { ChalkLike } from '../../document-expiry.js';
 
 export function printDescriptor(doc: DocumentDescriptor, chalk: ChalkLike): void {
 	const created = localDate(doc.createdAt);
@@ -96,12 +96,6 @@ export function printDescriptor(doc: DocumentDescriptor, chalk: ChalkLike): void
 			console.log(`    ${key}: ${JSON.stringify(meta[key])}`);
 		}
 	}
-}
-
-/** The `⚠` line on stderr when the document is deleted in less than 5 minutes (stdout stays the summary or the JSON). */
-export function printExpiryWarning(doc: DocumentDescriptor, chalk: ChalkLike): void {
-	const warning = expiryWarning(doc);
-	if (warning) console.error(chalk.yellow(warning));
 }
 
 export function formatBytes(bytes: number): string {

@@ -2,11 +2,8 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import {
-	executeDocumentsGet,
-	printDescriptor,
-	printExpiryWarning,
-} from '../../../src/commands/documents/get.js';
+import { executeDocumentsGet, printDescriptor } from '../../../src/commands/documents/get.js';
+import { printExpiryWarning } from '../../../src/document-expiry.js';
 import { seedSession } from '../../helpers/session.js';
 import {
 	DocumentNotFoundError,
@@ -258,13 +255,15 @@ describe('printDescriptor', () => {
 	it('warns on stderr, not stdout, when the document is deleted in less than 5 minutes', () => {
 		const out = capture('log');
 		const err = capture('error');
-		const deleteAfter = new Date(Date.now() + 3 * 60_000).toISOString();
+		vi.useFakeTimers({ now: Date.parse('2026-04-22T14:30:00.000Z') });
+		const deleteAfter = '2026-04-22T14:33:00.000Z';
 
 		printExpiryWarning({ ...fakeDoc, storage: 'ephemeral', deleteAfter }, chalk);
 		printExpiryWarning({ ...fakeDoc, storage: 'permanent', deleteAfter: null }, chalk);
 
 		expect(out).toEqual([]);
 		expect(err).toHaveLength(1);
+		vi.useRealTimers();
 		expect(err[0]).toMatch(
 			/^⚠ This document is deleted in 3 minutes \(.+\); download it now\.$/
 		);

@@ -4,6 +4,12 @@ import { DocumentGoneError } from './api-client.js';
 /** Under this, `poli render` and `poli documents get` warn that the document is about to go (cli-spec §5, Expiry). */
 const WARNING_WINDOW_MS = 5 * 60 * 1000;
 
+type ChalkFn = (s: string) => string;
+export type ChalkLike = Record<
+	'green' | 'cyan' | 'yellow' | 'red' | 'gray' | 'bold' | 'dim',
+	ChalkFn
+>;
+
 /** A date in local time, the way `Created:` prints it. */
 export function localDate(iso: string): string {
 	return new Date(iso).toLocaleString();
@@ -34,6 +40,15 @@ export function expiryWarning(
 	if (!(left > 0 && left < WARNING_WINDOW_MS)) return null;
 	const minutes = Math.ceil(left / 60_000);
 	return `⚠ This document is deleted in ${minutes} minute${minutes === 1 ? '' : 's'} (${localDate(doc.deleteAfter)}); download it now.`;
+}
+
+/** The `⚠` line on stderr when the document is deleted in less than 5 minutes (stdout stays the summary or the JSON). */
+export function printExpiryWarning(
+	doc: Pick<DocumentDescriptor, 'deleteAfter'>,
+	chalk: ChalkLike
+): void {
+	const warning = expiryWarning(doc);
+	if (warning) console.error(chalk.yellow(warning));
 }
 
 /**
