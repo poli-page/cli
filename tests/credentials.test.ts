@@ -31,7 +31,7 @@ import { fakeKeyring } from './helpers/fake-keyring.js';
 import { readOnlyDirBlocksUnlink } from './helpers/dir-permissions.js';
 
 const ORIGIN = 'https://api.poli.page';
-const DEVELOP = 'https://api-develop.poli.page';
+const OTHER = 'https://api.other.poli.page';
 const LOGIN = { origin: ORIGIN, email: 'xavier@test.com', session: 'test-session-token' };
 
 describe('credentials', () => {
@@ -55,8 +55,8 @@ describe('credentials', () => {
 
 	/** A file written by a CLI before the keychain (version 1). */
 	const V1_FILE = {
-		apiUrl: DEVELOP,
-		origin: DEVELOP,
+		apiUrl: OTHER,
+		origin: OTHER,
 		session: 'v1-token',
 		user: { id: 'user_1', name: 'Xavier', email: 'xavier@test.com' },
 		orgs: { 'acme-corp': { testKey: 'pp_test_abc123', liveKey: 'pp_live_xyz789' } },
@@ -134,10 +134,10 @@ describe('credentials', () => {
 		});
 
 		it('deletes the previous origin entry on a login to another origin', async () => {
-			await saveSession({ ...LOGIN, origin: DEVELOP, session: 'develop-token' }, fakeHome);
+			await saveSession({ ...LOGIN, origin: OTHER, session: 'other-token' }, fakeHome);
 			await saveSession(LOGIN, fakeHome);
 
-			expect(fakeKeyring.get(KEYCHAIN_SERVICE, DEVELOP)).toBeUndefined();
+			expect(fakeKeyring.get(KEYCHAIN_SERVICE, OTHER)).toBeUndefined();
 			expect(fakeKeyring.get(KEYCHAIN_SERVICE, ORIGIN)).toBe('test-session-token');
 		});
 
@@ -236,7 +236,7 @@ describe('credentials', () => {
 			const before = await readFile(credentialsPath(), 'utf-8');
 			fakeKeyring.hang = true;
 
-			const read = getSessionToken(fakeHome, DEVELOP);
+			const read = getSessionToken(fakeHome, OTHER);
 			await giveUpHangingCall();
 
 			expect(await read).toBe('v1-token');
@@ -402,14 +402,14 @@ describe('credentials', () => {
 		it('moves a version 1 token to the keychain and rewrites the file without the secrets', async () => {
 			await writeFileJson(V1_FILE);
 
-			expect(await getSessionToken(fakeHome, DEVELOP)).toBe('v1-token');
+			expect(await getSessionToken(fakeHome, OTHER)).toBe('v1-token');
 
-			expect(fakeKeyring.get(KEYCHAIN_SERVICE, DEVELOP)).toBe('v1-token');
+			expect(fakeKeyring.get(KEYCHAIN_SERVICE, OTHER)).toBe('v1-token');
 			const file = await readFileJson();
 			expect(file).toEqual({
 				version: 2,
-				origin: DEVELOP,
-				apiUrl: DEVELOP,
+				origin: OTHER,
+				apiUrl: OTHER,
 				email: 'xavier@test.com',
 				tokenStore: 'keychain',
 			});
@@ -424,7 +424,7 @@ describe('credentials', () => {
 			const before = await readFile(credentialsPath(), 'utf-8');
 			fakeKeyring.readBackOverride = null;
 
-			expect(await getSessionToken(fakeHome, DEVELOP)).toBe('v1-token');
+			expect(await getSessionToken(fakeHome, OTHER)).toBe('v1-token');
 
 			expect(await readFile(credentialsPath(), 'utf-8')).toBe(before);
 			expect(warnings()).toHaveLength(1);
@@ -435,7 +435,7 @@ describe('credentials', () => {
 			const before = await readFile(credentialsPath(), 'utf-8');
 			fakeKeyring.refuseWrites = true;
 
-			expect(await getSessionToken(fakeHome, DEVELOP)).toBe('v1-token');
+			expect(await getSessionToken(fakeHome, OTHER)).toBe('v1-token');
 
 			expect(await readFile(credentialsPath(), 'utf-8')).toBe(before);
 			expect(warnings()).toHaveLength(1);
@@ -532,7 +532,7 @@ describe('credentials', () => {
 
 		it("keeps another origin's session", async () => {
 			await saveSession(LOGIN, fakeHome);
-			await forgetSession(DEVELOP, 'test-session-token', fakeHome);
+			await forgetSession(OTHER, 'test-session-token', fakeHome);
 			expect(fakeKeyring.get(KEYCHAIN_SERVICE, ORIGIN)).toBe('test-session-token');
 		});
 	});

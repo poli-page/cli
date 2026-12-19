@@ -256,18 +256,18 @@ describe('auth commands', () => {
 		});
 
 		it('persists the explicit apiUrl in credentials when provided', async () => {
-			vi.stubEnv('POLI_API_URL', 'https://api-develop.poli.page');
+			vi.stubEnv('POLI_API_URL', 'https://api.other.poli.page');
 			const credentials = await executeDeviceLogin({
 				apiClient: createMockApiClient(),
 				homeDir: fakeHome,
-				apiUrl: 'https://api-develop.poli.page',
+				apiUrl: 'https://api.other.poli.page',
 				openUrl: async () => {},
 			});
 
-			expect(credentials.apiUrl).toBe('https://api-develop.poli.page');
+			expect(credentials.apiUrl).toBe('https://api.other.poli.page');
 
 			const stored = await readCredentials(fakeHome);
-			expect(stored?.apiUrl).toBe('https://api-develop.poli.page');
+			expect(stored?.apiUrl).toBe('https://api.other.poli.page');
 		});
 
 		it('does not persist POLI_API_URL on its own: only the apiUrl the caller passes', async () => {
@@ -286,14 +286,14 @@ describe('auth commands', () => {
 		});
 
 		it('stores the apiUrl as its validated origin', async () => {
-			vi.stubEnv('POLI_API_URL', 'https://api-develop.poli.page');
+			vi.stubEnv('POLI_API_URL', 'https://api.other.poli.page');
 			const credentials = await executeDeviceLogin({
 				apiClient: createMockApiClient(),
 				homeDir: fakeHome,
-				apiUrl: 'https://api-develop.poli.page/',
+				apiUrl: 'https://api.other.poli.page/',
 				openUrl: async () => {},
 			});
-			expect(credentials.apiUrl).toBe('https://api-develop.poli.page');
+			expect(credentials.apiUrl).toBe('https://api.other.poli.page');
 		});
 
 		it('refuses an apiUrl that is not the API this login talks to, before the device flow starts', async () => {
@@ -303,7 +303,7 @@ describe('auth commands', () => {
 				executeDeviceLogin({
 					apiClient: createMockApiClient({ deviceRequest }),
 					homeDir: fakeHome,
-					apiUrl: 'https://api-develop.poli.page',
+					apiUrl: 'https://api.other.poli.page',
 					openUrl: async () => {},
 				})
 			).rejects.toMatchObject({ exitCode: ExitCode.INVALID_USAGE });
@@ -440,7 +440,7 @@ describe('auth commands', () => {
 			});
 		}
 
-		it.each(['https://api.poli.page', 'https://api-develop.poli.page'])(
+		it.each(['https://api.poli.page', 'https://api.other.poli.page'])(
 			'in a folder whose manifest sets cloud.apiUrl %s, stores no apiUrl',
 			async (apiUrl) => {
 				await linkProject(apiUrl);
@@ -454,23 +454,23 @@ describe('auth commands', () => {
 		);
 
 		it('stores the --api-url origin and names that host before the device flow', async () => {
-			await poli('--api-url', 'https://api-develop.poli.page', 'login');
-			expect((await readCredentials(fakeHome))?.apiUrl).toBe('https://api-develop.poli.page');
-			expect(logs[0]).toBe('Logging in to api-develop.poli.page');
+			await poli('--api-url', 'https://api.other.poli.page', 'login');
+			expect((await readCredentials(fakeHome))?.apiUrl).toBe('https://api.other.poli.page');
+			expect(logs[0]).toBe('Logging in to api.other.poli.page');
 			expect(openBrowser).toHaveBeenCalledWith(DEVICE_SITE);
 		});
 
 		it('stores a POLI_API_URL the user set', async () => {
-			vi.stubEnv('POLI_API_URL', 'https://api-develop.poli.page');
+			vi.stubEnv('POLI_API_URL', 'https://api.other.poli.page');
 			await poli('login');
-			expect((await readCredentials(fakeHome))?.apiUrl).toBe('https://api-develop.poli.page');
+			expect((await readCredentials(fakeHome))?.apiUrl).toBe('https://api.other.poli.page');
 		});
 
 		it('keeps the apiUrl an earlier login stored', async () => {
 			await seedSession(
 				{
-					apiUrl: 'https://api-develop.poli.page',
-					origin: 'https://api-develop.poli.page',
+					apiUrl: 'https://api.other.poli.page',
+					origin: 'https://api.other.poli.page',
 					session: 'old',
 					user: { id: 'u', name: 'X', email: 'x@test.com' },
 				},
@@ -478,9 +478,9 @@ describe('auth commands', () => {
 			);
 			await poli('login');
 			const stored = await readCredentials(fakeHome);
-			expect(await getSessionToken(fakeHome, 'https://api-develop.poli.page')).toBe('tok');
-			expect(stored?.apiUrl).toBe('https://api-develop.poli.page');
-			expect(logs[0]).toBe('Logging in to api-develop.poli.page');
+			expect(await getSessionToken(fakeHome, 'https://api.other.poli.page')).toBe('tok');
+			expect(stored?.apiUrl).toBe('https://api.other.poli.page');
+			expect(logs[0]).toBe('Logging in to api.other.poli.page');
 		});
 
 		it('names the default API host', async () => {
@@ -649,14 +649,14 @@ describe('auth commands', () => {
 		}
 
 		it('revokes the session at the origin that issued it and says so', async () => {
-			await storeSession('https://api-develop.poli.page');
+			await storeSession('https://api.other.poli.page');
 
 			await createProgram().parseAsync(['logout'], { from: 'user' });
 
 			expect(fetched).toEqual([
-				{ url: 'https://api-develop.poli.page/api/auth/sign-out', authorization: 'Bearer tok' },
+				{ url: 'https://api.other.poli.page/api/auth/sign-out', authorization: 'Bearer tok' },
 			]);
-			expect(logs).toEqual(['Logged out. Session revoked on https://api-develop.poli.page.']);
+			expect(logs).toEqual(['Logged out. Session revoked on https://api.other.poli.page.']);
 			expect(errors).toEqual([]);
 			expect(process.exitCode).toBeUndefined();
 			expect(await readCredentials(fakeHome)).toBeNull();
