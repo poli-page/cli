@@ -15,6 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A document deleted in Poli Page whose files stay in your own bucket says so.** On a `410 DOCUMENT_GONE` with `reason: "logical_only"` (poli-page/poli-page#3071), the message is `Document <id> was deleted from Poli Page; its files are still in your own storage.` instead of `expired or was deleted`. The exit code stays `2`.
 - **The question of `poli documents delete` no longer promises that the PDF is permanently removed and the metadata kept**: files can stay in an organization's own bucket, and the API clears a permanent document's metadata.
 
+### Fixed
+- **`poli documents get` prints its errors on stderr**, like every other command: a pipe such as `| jq` no longer receives them.
+
 ## [0.17.0] - 2026-12-16
 
 ### Added

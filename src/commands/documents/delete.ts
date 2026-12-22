@@ -51,7 +51,7 @@ export function deleteConfirmation(id: string): string {
 export function registerDocumentsDeleteCommand(documents: Command): void {
 	documents
 		.command('delete <id>')
-		.description('Soft-delete a document (idempotent: 204 if already deleted)')
+		.description('Delete a document (succeeds if it is already deleted)')
 		.option('-y, --yes', 'Skip the confirmation prompt')
 		.action(async (id: string, opts: { yes?: boolean }) => {
 			const { default: chalk } = await import('chalk');

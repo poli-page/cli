@@ -647,7 +647,7 @@ With `--json`, read `storage` (`ephemeral` or `permanent`) and `deleteAfter` (`n
 
 When the document is deleted in less than 5 minutes, a `⚠` line on stderr says to download it now; the exit code stays `0`.
 
-Once a document has expired or was deleted, `get`, `preview` and `thumbnails` print `Document <id> expired or was deleted.` and exit `2`. If your organization stores documents in its own bucket and keeps deleted ones there, they print `Document <id> was deleted from Poli Page; its files are still in your own storage.` instead. `proof` and `verify` still answer for such a document.
+Once a document has expired or was deleted, `get`, `preview` and `thumbnails` print `Document <id> expired or was deleted.` and exit `2`. For a permanent document whose files your organization keeps in its own bucket after a delete, they print `Document <id> was deleted from Poli Page; its files are still in your own storage.` instead. `proof` and `verify` still answer for such a document.
 
 #### `poli documents get <id>`
 
@@ -1040,7 +1040,7 @@ Thumbnails via `poli documents thumbnails` are a paid-tier feature. Upgrade to S
 
 ### `Document <id> expired or was deleted.`
 
-The API answered `410 DOCUMENT_GONE`: the document reached its `deleteAfter`, or someone deleted it. It cannot be brought back; render it again. To keep the next ones longer, change the project's storage policy for that environment in the dashboard. Exit code `2`. See [Ephemeral and permanent documents](#ephemeral-and-permanent-documents).
+The API answered `410 DOCUMENT_GONE`: the document reached its `deleteAfter`, or someone deleted it. It cannot be brought back; render it again. To keep the next ones longer, change the project's storage policy for that environment in the dashboard, if your plan allows a longer one (`sandbox` allows 7 days at most). Exit code `2`. See [Ephemeral and permanent documents](#ephemeral-and-permanent-documents).
 
 ### `This document has no integrity proof: it was generated before hashes were recorded.`
 

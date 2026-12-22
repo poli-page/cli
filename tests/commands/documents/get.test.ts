@@ -11,6 +11,7 @@ import {
 	type DocumentDescriptor,
 } from '../../../src/api-client.js';
 import { MANIFEST_FILENAME } from '../../../src/constants.js';
+import { createProgram } from '../../../src/program.js';
 import { createFakeApiClient } from '../../helpers/fake-api-client.js';
 import { testApiKey } from '../../helpers/api-key.js';
 
@@ -267,5 +268,36 @@ describe('printDescriptor', () => {
 		expect(err[0]).toMatch(
 			/^⚠ This document is deleted in 3 minutes \(.+\); download it now\.$/
 		);
+	});
+});
+
+describe('poli documents get on a gone document', () => {
+	afterEach(() => {
+		vi.restoreAllMocks();
+		vi.unstubAllGlobals();
+		vi.unstubAllEnvs();
+		process.exitCode = undefined;
+	});
+
+	it('prints the message on stderr only, and exits 2', async () => {
+		vi.stubEnv('POLI_PAGE_API_KEY', testApiKey('live'));
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async () =>
+				Response.json({ error: 'DOCUMENT_GONE', reason: 'logical_only' }, { status: 410 })
+			)
+		);
+		const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+		const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+		await createProgram().parseAsync(['documents', 'get', 'doc_abc'], { from: 'user' });
+
+		expect(log).not.toHaveBeenCalled();
+		expect(error).toHaveBeenCalledExactlyOnceWith(
+			expect.stringContaining(
+				'Document doc_abc was deleted from Poli Page; its files are still in your own storage.'
+			)
+		);
+		expect(process.exitCode).toBe(2);
 	});
 });
