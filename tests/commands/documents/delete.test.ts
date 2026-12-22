@@ -2,7 +2,10 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { executeDocumentsDelete } from '../../../src/commands/documents/delete.js';
+import {
+	deleteConfirmation,
+	executeDocumentsDelete,
+} from '../../../src/commands/documents/delete.js';
 import { seedSession } from '../../helpers/session.js';
 import { DocumentNotFoundError } from '../../../src/api-client.js';
 import { MANIFEST_FILENAME } from '../../../src/constants.js';
@@ -83,6 +86,13 @@ describe('executeDocumentsDelete', () => {
 
 		expect(confirmFn).toHaveBeenCalledWith({ id: 'doc_abc' });
 		expect(deleteSpy).not.toHaveBeenCalled();
+	});
+
+	it('does not promise that the PDF is removed or the metadata kept', () => {
+		const message = deleteConfirmation('doc_abc');
+		expect(message).toContain('Delete document doc_abc?');
+		expect(message).toContain('unless your organization stores documents in its own bucket');
+		expect(message).not.toMatch(/permanently|metadata/);
 	});
 
 	it('proceeds when confirmFn approves', async () => {

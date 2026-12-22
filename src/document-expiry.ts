@@ -52,12 +52,16 @@ export function printExpiryWarning(
 }
 
 /**
- * The message for `410 DOCUMENT_GONE`: expired or deleted, the API answers
- * the same. The date is added only when the error carries a `deleteAfter`
+ * The message for `410 DOCUMENT_GONE`. `reason: 'logical_only'` is a permanent
+ * document deleted in Poli Page whose files stay in the customer's own bucket
+ * (api-spec §4.1). Otherwise expired or deleted, the API answers the same. The date is added only when the error carries a `deleteAfter`
  * that has passed.
  */
 export function goneMessage(id: string, err: DocumentGoneError, now: number = Date.now()): string {
-	const { deleteAfter } = (err.body ?? {}) as { deleteAfter?: unknown };
+	const { deleteAfter, reason } = (err.body ?? {}) as { deleteAfter?: unknown; reason?: unknown };
+	if (reason === 'logical_only') {
+		return `Document ${id} was deleted from Poli Page; its files are still in your own storage.`;
+	}
 	if (typeof deleteAfter === 'string' && Date.parse(deleteAfter) <= now) {
 		return `Document ${id} expired on ${localDate(deleteAfter)}.`;
 	}

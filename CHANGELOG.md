@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - **Behaviour change: a `410 DOCUMENT_GONE` exits `2`, not `3`,** like a document not found, and `poli documents get`, `preview` and `thumbnails` print `Document <id> expired or was deleted.` (with the date when the API sends a `deleteAfter` that has passed). (#113)
+- **A document deleted in Poli Page whose files stay in your own bucket says so.** On a `410 DOCUMENT_GONE` with `reason: "logical_only"` (poli-page/poli-page#3071), the message is `Document <id> was deleted from Poli Page; its files are still in your own storage.` instead of `expired or was deleted`. The exit code stays `2`.
+- **The question of `poli documents delete` no longer promises that the PDF is permanently removed and the metadata kept**: files can stay in an organization's own bucket, and the API clears a permanent document's metadata.
 
 ## [0.17.0] - 2026-12-16
 

@@ -43,6 +43,11 @@ export async function executeDocumentsDelete(
 	await client.deleteDocument(auth.authorization, auth.orgIdHeader, id);
 }
 
+/** The question before a delete. The CLI cannot tell where the document is stored, so it states both outcomes. */
+export function deleteConfirmation(id: string): string {
+	return `Delete document ${id}? Poli Page will no longer serve it. Its files are deleted too, unless your organization stores documents in its own bucket and keeps them there.`;
+}
+
 export function registerDocumentsDeleteCommand(documents: Command): void {
 	documents
 		.command('delete <id>')
@@ -56,7 +61,7 @@ export function registerDocumentsDeleteCommand(documents: Command): void {
 					confirmFn: async ({ id: docId }) => {
 						const { confirm } = await import('@inquirer/prompts');
 						return confirm({
-							message: `Delete document ${docId}? The PDF will be permanently removed (metadata retained for audit).`,
+							message: deleteConfirmation(docId),
 							default: false,
 						});
 					},
