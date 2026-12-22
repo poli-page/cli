@@ -557,7 +557,7 @@ poli env remove-project staging --yes    # scripts: no prompt
 Render a template against the cloud engine. The `<spec>` is either the bare template `name` (the draft) or `name@<environment>` (what is published in that environment).
 
 - **The draft** (`name`, or `name@draft`) renders through `POST /v1/render/draft` and needs a `poli login` session: an API key never renders the draft. The API answers the PDF itself, which the CLI writes locally. Nothing is stored, watermarked or counted, so there is no document and `--no-download` is refused.
-- **An environment** (`name@<environment>`) renders through `POST /v1/render` with `environment: <environment>`. Every such render produces a stored document (api-spec §11.3): the CLI receives a JSON descriptor (`documentId`, `presignedPdfUrl`, `expiresAt`, `environment`, `diagnostics`, …), then fetches the URL and writes the PDF locally; pass `--no-download` to skip that step. With an API key, the environment must be the key's own; another one is refused before any call, naming the key's environment.
+- **An environment** (`name@<environment>`) renders through `POST /v1/render` with `environment: <environment>`. Every such render produces a stored document (api-spec §11.3): the CLI receives a JSON descriptor (`documentId`, `presignedPdfUrl`, `expiresAt`, `storage`, `deleteAfter`, `environment`, `diagnostics`, …), then fetches the URL and writes the PDF locally; pass `--no-download` to skip that step. With an API key, the environment must be the key's own; another one is refused before any call, naming the key's environment.
 
 ```bash
 poli render invoice                                          # the draft (session), downloads PDF
@@ -602,6 +602,8 @@ The success line (TTY) names what was rendered, and says `billed` when the rende
 ✓ Rendered invoice@draft → ./output/invoice/a4-portrait/invoice.pdf
 ```
 
+An environment render also prints a `Storage:` line: see [Ephemeral and permanent documents](#ephemeral-and-permanent-documents).
+
 Counter:
 - the draft → never counted
 - `sandbox` → free, never counted (and the only watermarked environment)
@@ -632,6 +634,21 @@ Documents are the cloud-stored output of every `poli render name@<environment>` 
 
 There is intentionally **no `poli documents list`** — your application is responsible for tracking the `documentId` values it cares about.
 
+#### Ephemeral and permanent documents
+
+A stored document is **ephemeral** (deleted for good 15 minutes, 1 hour, 24 hours or 7 days after its render) or **permanent**. The storage policy of its project in its environment decides, when the document is rendered: a later change of policy does not move an existing document. Policies are set in the dashboard; the CLI only shows the result. `poli render name@<environment>` and `poli documents get` print it, in local time:
+
+```
+  Storage: ephemeral, deleted after 4/22/2026, 2:32:18 PM
+  Storage: permanent
+```
+
+With `--json`, read `storage` (`ephemeral` or `permanent`) and `deleteAfter` (`null` for a permanent document). `expiresAt` is something else: the end of the presigned URL, 15 minutes at most.
+
+When the document is deleted in less than 5 minutes, a `⚠` line on stderr says to download it now; the exit code stays `0`.
+
+Once a document has expired or was deleted, `get`, `preview` and `thumbnails` print `Document <id> expired or was deleted.` and exit `2`. For a permanent document whose files your organization keeps in its own bucket after a delete, they print `Document <id> was deleted from Poli Page; its files are still in your own storage.` instead. `proof` and `verify` still answer for such a document.
+
 #### `poli documents get <id>`
 
 Returns the document JSON descriptor — the shape `poli render name@<environment>` prints, without the render's `diagnostics`. The summary shows the environment the document was rendered in. Output rules: in a TTY you see only the human-readable summary; in a pipe you see only the JSON descriptor; `--json` forces JSON. The CLI never downloads the PDF — `curl` the `presignedPdfUrl` or hand it to the browser yourself.
@@ -643,7 +660,7 @@ poli documents get doc_abc123 | jq '.presignedPdfUrl'   # pipe-friendly
 
 #### `poli documents delete <id>`
 
-Soft-deletes a document. Idempotent: returns success if already deleted. Confirmation unless `--yes`.
+Deletes a document: Poli Page no longer serves it, and its files are deleted, unless your organization stores documents in its own bucket and keeps them there. Idempotent: returns success if already deleted. Confirmation unless `--yes`.
 
 #### `poli documents thumbnails <id>`
 
@@ -803,7 +820,7 @@ Imperative commands (`init` without `--starter`, `new`, `link`, `unlink`, `logou
 | ---- | ------------------------------------------------------------------------------------------------------ |
 | `0`  | Success                                                                                                |
 | `1`  | Recoverable inconsistency (already linked; `documents verify` found no matching document, or the data does not match) |
-| `2`  | Invalid usage (bad args, template not found, project not published in that environment, `PROJECT_NOT_FOUND`, non-TTY context where TTY is required) |
+| `2`  | Invalid usage (bad args, template not found, project not published in that environment, `PROJECT_NOT_FOUND`, a document that expired or was deleted, non-TTY context where TTY is required) |
 | `3`  | Network / API error (timeout, 5xx, unspecified 4xx)                                                    |
 | `4`  | Not authenticated: run `poli login` or set `POLI_PAGE_API_KEY`; or the API answered `MISSING_API_KEY`, `INVALID_API_KEY` or `API_KEY_EXPIRED`; or the session ended; or the action needs the dashboard (`DEVICE_SESSION_NOT_ALLOWED`); or `poli login` timed out |
 | `5`  | Not authorized (insufficient role, protected environment, `PROJECT_OUT_OF_SCOPE`, `PROJECT_ROLE_REQUIRED`, `PROJECT_ACCESS_REQUIRES_PRO`, `THUMBNAILS_NOT_AVAILABLE`, `NOT_A_MEMBER`, an organization in payment grace, cancelled, or scheduled for deletion, an account scheduled for deletion) |
@@ -1020,6 +1037,10 @@ A publish of the same project and environment is running. `poli render name@<env
 ### `403 THUMBNAILS_NOT_AVAILABLE`
 
 Thumbnails via `poli documents thumbnails` are a paid-tier feature. Upgrade to Starter from the dashboard. Exit code `5`.
+
+### `Document <id> expired or was deleted.`
+
+The API answered `410 DOCUMENT_GONE`: the document reached its `deleteAfter`, or someone deleted it. It cannot be brought back; render it again. To keep the next ones longer, change the project's storage policy for that environment in the dashboard, if your plan allows a longer one (`sandbox` allows 7 days at most). Exit code `2`. See [Ephemeral and permanent documents](#ephemeral-and-permanent-documents).
 
 ### `This document has no integrity proof: it was generated before hashes were recorded.`
 

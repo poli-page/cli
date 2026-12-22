@@ -60,7 +60,7 @@ export function registerDocumentsGetCommand(documents: Command): void {
 				}
 				printExpiryWarning(doc, chalk);
 			} catch (err) {
-				console.log(chalk.red(documentErrorMessage(id, err, 'documents get failed')));
+				console.error(chalk.red(documentErrorMessage(id, err, 'documents get failed')));
 				process.exitCode = errorToExitCode(err);
 			}
 		});

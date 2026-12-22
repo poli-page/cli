@@ -75,6 +75,12 @@ describe('goneMessage', () => {
 		);
 	});
 
+	it('says the files are still in your storage for a logical deletion', () => {
+		expect(goneMessage('doc_abc123', goneError({ reason: 'logical_only' }), NOW)).toBe(
+			'Document doc_abc123 was deleted from Poli Page; its files are still in your own storage.'
+		);
+	});
+
 	it('keeps the plain message for a document deleted before its deleteAfter', () => {
 		expect(goneMessage('doc_abc123', goneError({ deleteAfter: at(60_000) }), NOW)).toBe(
 			'Document doc_abc123 expired or was deleted.'
