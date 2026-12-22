@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-22
+
 ### Added
 - **`poli render name@<environment>` and `poli documents get` show when a document is deleted.** A `Storage:` line reads `ephemeral, deleted after <local date>` or `permanent`, from the descriptor's `storage` and `deleteAfter` (poli-page/poli-page#3040); `--json` passes both fields through. When the deletion is less than 5 minutes away, a `⚠` line on stderr says to download it now; the exit code stays `0`. The draft stores nothing and prints neither. (#113)
 
@@ -578,7 +580,9 @@ auth improvements.
 - `poli versions list` / `poli versions download` — manage published versions.
 - `poli thumbnail` — generate page thumbnail images via the cloud API.
 
-[Unreleased]: https://github.com/poli-page/cli/compare/v0.16.0...HEAD
+[Unreleased]: https://github.com/poli-page/cli/compare/v0.18.0...HEAD
+[0.18.0]: https://github.com/poli-page/cli/compare/v0.17.0...v0.18.0
+[0.17.0]: https://github.com/poli-page/cli/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/poli-page/cli/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/poli-page/cli/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/poli-page/cli/compare/v0.13.1...v0.14.0
