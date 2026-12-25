@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **The help and the README say that `poli documents thumbnails` does not count in the monthly PDF quota** (poli-page/poli-page#3549). The command itself is unchanged. (#117)
+
 ## [0.18.0] - 2026-12-22
 
 ### Added

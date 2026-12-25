@@ -64,7 +64,7 @@ export async function executeDocumentsThumbnails(
 	if (options.pages !== undefined) apiOptions.pages = options.pages;
 
 	// The file names come with the response; their folder can be refused
-	// before the request, which is billed on live keys.
+	// before the request.
 	if (!options.output) await resolveInside(cwd, join('output', 'thumbnails', id));
 
 	const thumbnails = await client.documentThumbnails(
@@ -128,7 +128,7 @@ export function registerDocumentsThumbnailsCommand(documents: Command): void {
 	documents
 		.command('thumbnails <id>')
 		.description(
-			'Regenerate thumbnails from a stored document (counts as a billable render on live keys)'
+			'Regenerate thumbnails from a stored document (paid plans; no quota cost)'
 		)
 		.option('-w, --width <px>', 'Thumbnail width in pixels', (v) => Number.parseInt(v, 10))
 		.option('-f, --format <format>', 'png or jpeg (default jpeg)')
