@@ -64,7 +64,7 @@ export async function executeDocumentsThumbnails(
 	if (options.pages !== undefined) apiOptions.pages = options.pages;
 
 	// The file names come with the response; their folder can be refused
-	// before the request, which is billed on live keys.
+	// before the request.
 	if (!options.output) await resolveInside(cwd, join('output', 'thumbnails', id));
 
 	const thumbnails = await client.documentThumbnails(

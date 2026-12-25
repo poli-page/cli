@@ -1048,7 +1048,7 @@ The API answered `410 DOCUMENT_GONE`: the document reached its `deleteAfter`, or
 
 ### `429 OVERAGE_CAP_EXCEEDED`
 
-Your org has crossed the monthly cap on counted PDF renders (`poli render` in any environment other than `sandbox`; `poli documents thumbnails` does not count). Wait until the next billing period or raise the cap from your dashboard. Exit code `3`.
+Your org has crossed the monthly cap on counted PDF renders (`poli render` in any environment other than `sandbox`). Wait until the next billing period or raise the cap from your dashboard. Exit code `3`.
 
 ### `N file(s) changed both here and in the cloud draft since the last sync`
 
