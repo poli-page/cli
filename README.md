@@ -664,7 +664,7 @@ Deletes a document: Poli Page no longer serves it, and its files are deleted, un
 
 #### `poli documents thumbnails <id>`
 
-Regenerate page thumbnails from the document's stored canonical HTML. Counts as one billable render in the monthly quota when the auth env is `live`. Free tier returns `403 THUMBNAILS_NOT_AVAILABLE`.
+Regenerate page thumbnails from the document's stored canonical HTML. Does not count in the monthly PDF quota, but shares the rate limits of renders. Free tier returns `403 THUMBNAILS_NOT_AVAILABLE`.
 
 ```bash
 poli documents thumbnails doc_abc123 --width 400
@@ -1048,7 +1048,7 @@ The API answered `410 DOCUMENT_GONE`: the document reached its `deleteAfter`, or
 
 ### `429 OVERAGE_CAP_EXCEEDED`
 
-Your org has crossed the monthly cap on `live` PDF renders (counted across `poli render` in any environment other than `sandbox` and `poli documents thumbnails` on a document of such an environment). Wait until the next billing period or raise the cap from your dashboard. Exit code `3`.
+Your org has crossed the monthly cap on counted PDF renders (`poli render` in any environment other than `sandbox`; `poli documents thumbnails` does not count). Wait until the next billing period or raise the cap from your dashboard. Exit code `3`.
 
 ### `N file(s) changed both here and in the cloud draft since the last sync`
 

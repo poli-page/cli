@@ -128,7 +128,7 @@ export function registerDocumentsThumbnailsCommand(documents: Command): void {
 	documents
 		.command('thumbnails <id>')
 		.description(
-			'Regenerate thumbnails from a stored document (counts as a billable render on live keys)'
+			'Regenerate thumbnails from a stored document (paid plans; no quota cost)'
 		)
 		.option('-w, --width <px>', 'Thumbnail width in pixels', (v) => Number.parseInt(v, 10))
 		.option('-f, --format <format>', 'png or jpeg (default jpeg)')
