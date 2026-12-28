@@ -393,8 +393,8 @@ Live PDF preview server for template authors. On every save it syncs the
 project to the cloud draft, renders the active template's draft to PDF through
 `POST /v1/render/draft` with your signed-in session, and pushes a reload to every
 connected browser over Server-Sent Events — no polling, no fixed delay. Draft
-renders are session-only: they carry no watermark, are never stored as a
-document, and are not counted. `POLI_PAGE_API_KEY` plays no part: an API key
+renders are session-only: every page carries a `DRAFT` watermark, they
+are never stored as a document, and are not counted. `POLI_PAGE_API_KEY` plays no part: an API key
 cannot render the draft.
 
 ```bash
@@ -556,7 +556,7 @@ poli env remove-project staging --yes    # scripts: no prompt
 
 Render a template against the cloud engine. The `<spec>` is either the bare template `name` (the draft) or `name@<environment>` (what is published in that environment).
 
-- **The draft** (`name`, or `name@draft`) renders through `POST /v1/render/draft` and needs a `poli login` session: an API key never renders the draft. The API answers the PDF itself, which the CLI writes locally. Nothing is stored, watermarked or counted, so there is no document and `--no-download` is refused.
+- **The draft** (`name`, or `name@draft`) renders through `POST /v1/render/draft` and needs a `poli login` session: an API key never renders the draft. The API answers the PDF itself, which the CLI writes locally. Every page carries a `DRAFT` watermark. Nothing is stored or counted, so there is no document and `--no-download` is refused.
 - **An environment** (`name@<environment>`) renders through `POST /v1/render` with `environment: <environment>`. Every such render produces a stored document (api-spec §11.3): the CLI receives a JSON descriptor (`documentId`, `presignedPdfUrl`, `expiresAt`, `storage`, `deleteAfter`, `environment`, `diagnostics`, …), then fetches the URL and writes the PDF locally; pass `--no-download` to skip that step. With an API key, the environment must be the key's own; another one is refused before any call, naming the key's environment.
 
 ```bash
@@ -605,8 +605,8 @@ The success line (TTY) names what was rendered, and says `billed` when the rende
 An environment render also prints a `Storage:` line: see [Ephemeral and permanent documents](#ephemeral-and-permanent-documents).
 
 Counter:
-- the draft → never counted
-- `sandbox` → free, never counted (and the only watermarked environment)
+- the draft → never counted, watermarked `DRAFT`
+- `sandbox` → free, never counted, watermarked `SANDBOX`
 - every other environment → counts in the monthly quota
 
 #### `poli preview <name@environment>`
