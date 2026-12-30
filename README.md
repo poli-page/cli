@@ -591,7 +591,7 @@ Errors:
 
 ```bash
 $ DOC_ID=$(poli render invoice@sandbox | jq -r '.documentId')
-$ poli documents thumbnails "$DOC_ID" --width 400
+$ poli documents thumbnails "$DOC_ID" --short-side 400
 ```
 
 The success line (TTY) names what was rendered, and says `billed` when the render counts:
@@ -667,12 +667,14 @@ Deletes a document: Poli Page no longer serves it, and its files are deleted, un
 Regenerate page thumbnails from the document's stored canonical HTML. Does not count in the monthly PDF quota, but shares the rate limits of renders. Free tier returns `403 THUMBNAILS_NOT_AVAILABLE`.
 
 ```bash
-poli documents thumbnails doc_abc123 --width 400
+poli documents thumbnails doc_abc123 --short-side 400
 poli documents thumbnails doc_abc123 --pages 1,3 --format jpeg --quality 85
 poli documents thumbnails doc_abc123 -o ./out
 ```
 
-Flags: `-w/--width`, `-f/--format png|jpeg`, `-q/--quality`, `--pages 1,3`, `-o/--output`, `--json`.
+Flags: `--short-side`, `-f/--format png|jpeg`, `-q/--quality`, `--pages 1,3`, `-o/--output`, `--json`.
+
+`--short-side` is the short side of every page in pixels, whatever its orientation (50 to 2000, default 400); the long side follows the proportions of the page. `-w/--width` is its deprecated name: it prints a warning on stderr, and both together are refused (exit `2`).
 
 The default folder is `./output/thumbnails/<id>/`, with `page-<n>.<ext>` files. The `<id>` must be letters, digits, `.`, `_` and `-`, starting with a letter or digit, without `..`; another one is refused before any request (exit `2`). A page number from the API that is not a positive integer refuses the whole set before anything is written. A default file that is a symlink, or resolves outside the current directory through one, refuses the whole set before any page is written; `-o` is written as given.
 

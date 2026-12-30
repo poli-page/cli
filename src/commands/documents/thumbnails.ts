@@ -8,7 +8,7 @@ import {
 	type ApiClient,
 	type DocumentThumbnailOptions,
 } from '../../api-client.js';
-import { errorToExitCode } from '../../exit-codes.js';
+import { errorToExitCode, UsageError } from '../../exit-codes.js';
 import { shouldEmitJson } from '../../output.js';
 import { resolveInside, resolveWritable, safeWriteFile } from '../../security/paths.js';
 import { assertDocumentId } from './document-id.js';
@@ -19,7 +19,7 @@ export interface DocumentsThumbnailsOptions {
 	cwd?: string;
 	homeDir?: string;
 	apiClient?: ApiClient;
-	width?: number;
+	shortSide?: number;
 	format?: 'png' | 'jpeg';
 	quality?: number;
 	pages?: number[];
@@ -58,7 +58,7 @@ export async function executeDocumentsThumbnails(
 	const client = options.apiClient ?? createApiClient();
 
 	const apiOptions: DocumentThumbnailOptions = {};
-	if (options.width !== undefined) apiOptions.width = options.width;
+	if (options.shortSide !== undefined) apiOptions.shortSide = options.shortSide;
 	if (options.format !== undefined) apiOptions.format = options.format;
 	if (options.quality !== undefined) apiOptions.quality = options.quality;
 	if (options.pages !== undefined) apiOptions.pages = options.pages;
@@ -130,7 +130,14 @@ export function registerDocumentsThumbnailsCommand(documents: Command): void {
 		.description(
 			'Regenerate thumbnails from a stored document (paid plans; no quota cost)'
 		)
-		.option('-w, --width <px>', 'Thumbnail width in pixels', (v) => Number.parseInt(v, 10))
+		.option(
+			'--short-side <px>',
+			'Short side of each page in pixels, 50-2000 (default 400)',
+			(v) => Number.parseInt(v, 10)
+		)
+		.option('-w, --width <px>', 'Deprecated name of --short-side', (v) =>
+			Number.parseInt(v, 10)
+		)
 		.option('-f, --format <format>', 'png or jpeg (default jpeg)')
 		.option('-q, --quality <n>', 'JPEG quality 1-100', (v) => Number.parseInt(v, 10))
 		.option('--pages <list>', 'Comma-separated page numbers (e.g. "1,3")', parsePages)
@@ -140,6 +147,7 @@ export function registerDocumentsThumbnailsCommand(documents: Command): void {
 			async (
 				id: string,
 				opts: {
+					shortSide?: number;
 					width?: number;
 					format?: 'png' | 'jpeg';
 					quality?: number;
@@ -150,13 +158,25 @@ export function registerDocumentsThumbnailsCommand(documents: Command): void {
 			) => {
 				const { default: chalk } = await import('chalk');
 
+				if (opts.width !== undefined) {
+					if (opts.shortSide !== undefined) {
+						const err = new UsageError(
+							'--width is the deprecated name of --short-side: pass --short-side only.'
+						);
+						console.error(chalk.red(err.message));
+						process.exitCode = errorToExitCode(err);
+						return;
+					}
+					console.warn('⚠ --width is deprecated: use --short-side.');
+				}
+
 				const emitJson = shouldEmitJson(opts);
 				const spinner = emitJson
 					? null
 					: await startSpinner(`Generating thumbnails for ${id}…`);
 				try {
 					const results = await executeDocumentsThumbnails(id, {
-						width: opts.width,
+						shortSide: opts.shortSide ?? opts.width,
 						format: opts.format,
 						quality: opts.quality,
 						pages: opts.pages,

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **`poli documents thumbnails --short-side <px>`** sets the short side of every page, whatever its orientation (poli-page/poli-page#3979).
+
+### Deprecated
+- **`-w, --width` of `poli documents thumbnails`** is the former name of `--short-side`: it still works, sends `shortSide`, and prints a warning on stderr. Both together are refused (exit `2`).
+
 ### Changed
 - **The help and the README say that `poli documents thumbnails` does not count in the monthly PDF quota** (poli-page/poli-page#3549). The command itself is unchanged. (#117)
 
