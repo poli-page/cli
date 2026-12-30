@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createProgram } from '../../../src/program.js';
 import { executeDocumentsThumbnails } from '../../../src/commands/documents/thumbnails.js';
 import {
 	ThumbnailsNotAvailableError,
@@ -189,7 +190,7 @@ describe('executeDocumentsThumbnails', () => {
 		expect(results[0].path).toMatch(/page-1\.jpeg$/);
 	});
 
-	it('forwards width / quality / pages to the API', async () => {
+	it('forwards shortSide / quality / pages to the API', async () => {
 		let captured: Record<string, unknown> = {};
 		const client = createFakeApiClient({
 			documentThumbnails: async (_a, _o, _id, opts) => {
@@ -202,14 +203,14 @@ describe('executeDocumentsThumbnails', () => {
 			cwd: tempDir,
 			homeDir: fakeHome,
 			apiClient: client,
-			width: 800,
+			shortSide: 800,
 			quality: 90,
 			format: 'jpeg',
 			pages: [1, 3],
 		});
 
 		expect(captured).toEqual({
-			width: 800,
+			shortSide: 800,
 			quality: 90,
 			format: 'jpeg',
 			pages: [1, 3],
@@ -262,5 +263,65 @@ describe('executeDocumentsThumbnails', () => {
 				apiClient: client,
 			})
 		).rejects.toBeInstanceOf(DocumentNotFoundError);
+	});
+});
+
+describe('poli documents thumbnails --short-side', () => {
+	let outDir: string;
+	let fetchMock: ReturnType<typeof vi.fn>;
+	let stdout: ReturnType<typeof vi.spyOn>;
+	let stderr: ReturnType<typeof vi.fn>;
+
+	beforeEach(async () => {
+		outDir = await mkdtemp(join(tmpdir(), 'poli-docs-thumb-cli-'));
+		vi.stubEnv('POLI_PAGE_API_KEY', testApiKey('live'));
+		fetchMock = vi.fn(
+			async () => new Response(JSON.stringify({ thumbnails: [fakeThumb(1)] }), { status: 200 })
+		);
+		vi.stubGlobal('fetch', fetchMock);
+		stdout = vi.spyOn(console, 'log').mockImplementation(() => {});
+		stderr = vi.fn();
+		vi.spyOn(console, 'warn').mockImplementation(stderr);
+		vi.spyOn(console, 'error').mockImplementation(stderr);
+	});
+
+	afterEach(async () => {
+		vi.restoreAllMocks();
+		vi.unstubAllGlobals();
+		vi.unstubAllEnvs();
+		process.exitCode = undefined;
+		await rm(outDir, { recursive: true, force: true });
+	});
+
+	const run = (...flags: string[]) =>
+		createProgram().parseAsync(
+			['documents', 'thumbnails', 'doc_abc', '--json', '-o', outDir, ...flags],
+			{ from: 'user' }
+		);
+
+	it.each([
+		['--short-side', 0],
+		['--width', 1],
+		['-w', 1],
+	])('%s sends shortSide and keeps stdout valid JSON', async (flag, warnings) => {
+		await run(flag, '300');
+
+		expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
+			thumbnails: { shortSide: 300 },
+		});
+		expect(stdout).toHaveBeenCalledTimes(1);
+		expect(JSON.parse(stdout.mock.calls[0][0] as string)).toHaveLength(1);
+		expect(stderr).toHaveBeenCalledTimes(warnings);
+		if (warnings) expect(stderr.mock.calls[0][0]).toContain('use --short-side');
+		expect(process.exitCode).toBeUndefined();
+	});
+
+	it('refuses both options before any request', async () => {
+		await run('--short-side', '300', '--width', '300');
+
+		expect(fetchMock).not.toHaveBeenCalled();
+		expect(stdout).not.toHaveBeenCalled();
+		expect(stderr.mock.calls[0][0]).toContain('pass --short-side only');
+		expect(process.exitCode).toBe(2);
 	});
 });

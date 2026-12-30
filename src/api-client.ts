@@ -441,7 +441,8 @@ export interface ThumbnailResult {
 }
 
 export interface DocumentThumbnailOptions {
-	width?: number;
+	/** Short side of every page in px, whatever its orientation. */
+	shortSide?: number;
 	format?: 'png' | 'jpeg';
 	quality?: number;
 	pages?: number[];
@@ -1115,7 +1116,7 @@ export function createApiClient(baseUrl?: string): ApiClient {
 				headers['X-Poli-Org-Id'] = orgIdHeader;
 			}
 			const thumbnails: Record<string, unknown> = {};
-			if (options.width !== undefined) thumbnails.width = options.width;
+			if (options.shortSide !== undefined) thumbnails.shortSide = options.shortSide;
 			if (options.format !== undefined) thumbnails.format = options.format;
 			if (options.quality !== undefined) thumbnails.quality = options.quality;
 			if (options.pages !== undefined) thumbnails.pages = options.pages;

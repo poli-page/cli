@@ -170,7 +170,7 @@ describe('api-client documents', () => {
 				'Bearer pp_live_x',
 				'org_1',
 				'doc_abc',
-				{ width: 400, format: 'jpeg', quality: 90, pages: [1, 3] }
+				{ shortSide: 400, format: 'jpeg', quality: 90, pages: [1, 3] }
 			);
 
 			expect(result).toEqual([fakeThumb]);
@@ -179,7 +179,7 @@ describe('api-client documents', () => {
 			expect((init as RequestInit).method).toBe('POST');
 			const body = JSON.parse((init as RequestInit).body as string);
 			expect(body).toEqual({
-				thumbnails: { width: 400, format: 'jpeg', quality: 90, pages: [1, 3] },
+				thumbnails: { shortSide: 400, format: 'jpeg', quality: 90, pages: [1, 3] },
 			});
 			const headers = (init as RequestInit).headers as Record<string, string>;
 			expect(headers.Authorization).toBe('Bearer pp_live_x');
@@ -191,13 +191,13 @@ describe('api-client documents', () => {
 
 			const client = createApiClient('https://api.poli.page');
 			await client.documentThumbnails('Bearer pp_test_x', undefined, 'doc_abc', {
-				width: 200,
+				shortSide: 200,
 			});
 
 			const body = JSON.parse(
 				(fetchMock.mock.calls[0][1] as RequestInit).body as string
 			);
-			expect(body).toEqual({ thumbnails: { width: 200 } });
+			expect(body).toEqual({ thumbnails: { shortSide: 200 } });
 		});
 	});
 
