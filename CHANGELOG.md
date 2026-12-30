@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-30
+
 ### Added
 - **`poli documents thumbnails --short-side <px>`** sets the short side of every page, whatever its orientation (poli-page/poli-page#3979).
 
@@ -589,7 +591,8 @@ auth improvements.
 - `poli versions list` / `poli versions download` — manage published versions.
 - `poli thumbnail` — generate page thumbnail images via the cloud API.
 
-[Unreleased]: https://github.com/poli-page/cli/compare/v0.18.0...HEAD
+[Unreleased]: https://github.com/poli-page/cli/compare/v0.19.0...HEAD
+[0.19.0]: https://github.com/poli-page/cli/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/poli-page/cli/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/poli-page/cli/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/poli-page/cli/compare/v0.15.0...v0.16.0
