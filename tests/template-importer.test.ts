@@ -60,6 +60,7 @@ const INVOICE_MANIFEST: TemplateManifest = {
 		{ family: 'DM Sans', src: 'fonts/dm-sans.woff2', weight: 400 },
 		{ family: 'DM Sans', src: 'fonts/dm-sans.woff2', weight: 700 },
 	],
+	styles: ['invoice.css', 'print.css'],
 };
 
 async function setupBlankProject(): Promise<{ projectDir: string; fakeHome: string }> {
@@ -83,7 +84,8 @@ function fullSource(): Record<string, string | Buffer> {
 		'showcase/templates/invoice/manifest.json': JSON.stringify(INVOICE_MANIFEST),
 		'showcase/templates/invoice/invoice.html': '<div>Invoice {{ number }}</div>',
 		'showcase/templates/invoice/invoice.json': JSON.stringify({ number: 'INV-001' }),
-		'showcase/templates/invoice/tailwind-additions.css': '@theme { --font-sans: "DM Sans"; }',
+		'showcase/templates/invoice/invoice.css': '@theme { --font-invoice: "DM Sans"; }',
+		'showcase/templates/invoice/print.css': '.print { color: blue; }',
 		'showcase/assets/fonts/dm-sans.woff2': Buffer.from('FAKE_FONT_BYTES'),
 		'showcase/assets/images/logo.png': Buffer.from('FAKE_PNG_BYTES'),
 	};
@@ -165,7 +167,6 @@ describe('importTemplate — happy path', () => {
 		expect(result.destTemplateName).toBe('invoice');
 		expect(result.copiedImages).toEqual(['logo.png']);
 		expect(result.copiedFonts).toEqual(['dm-sans.woff2']);
-		expect(result.appendedTailwind).toBe(true);
 
 		// Files copied
 		const html = await readFile(
@@ -200,11 +201,13 @@ describe('importTemplate — happy path', () => {
 		expect(manifest.fonts).toHaveLength(2);
 		expect(manifest.fonts![0]).toMatchObject({ family: 'DM Sans', weight: 400 });
 
-		// Tailwind appended with markers
-		const tw = await readFile(join(projectDir, 'tailwind.css'), 'utf-8');
-		expect(tw).toMatch(/poli-page-additions: showcase\/invoice — start/);
-		expect(tw).toMatch(/poli-page-additions: showcase\/invoice — end/);
-		expect(tw).toContain('--font-sans');
+		// Its style sheets beside it, and the project's own untouched
+		const folder = join(projectDir, 'templates', 'invoice');
+		expect(await readFile(join(folder, 'invoice.css'), 'utf-8')).toContain('--font-invoice');
+		expect(await readFile(join(folder, 'print.css'), 'utf-8')).toContain('.print');
+		expect(await readFile(join(projectDir, 'tailwind.css'), 'utf-8')).toBe(
+			'@import "tailwindcss";\n'
+		);
 	});
 
 	it('renames the template via destTemplateName', async () => {
@@ -220,6 +223,8 @@ describe('importTemplate — happy path', () => {
 		// File copied to renamed dir AND renamed to match destName
 		await stat(join(projectDir, 'templates', 'welcome', 'welcome.html'));
 		await stat(join(projectDir, 'templates', 'welcome', 'welcome.json'));
+		await stat(join(projectDir, 'templates', 'welcome', 'welcome.css'));
+		await stat(join(projectDir, 'templates', 'welcome', 'print.css'));
 		// Manifest entry uses the new name AND points at the renamed files
 		const manifest = await readManifest(projectDir);
 		expect(manifest.templates![0]).toMatchObject({
@@ -229,31 +234,38 @@ describe('importTemplate — happy path', () => {
 		});
 	});
 
-	it('is idempotent for the tailwind block on a re-import of the same source', async () => {
-		const opts = {
+	it('keeps both style sheets when the new name is the one of another sheet', async () => {
+		await importTemplate({
 			templateRef: { collection: 'showcase', name: 'invoice' },
+			destTemplateName: 'print',
 			projectDir,
 			homeDir: fakeHome,
 			fetcher: makeFetcher(fullSource()),
-		};
-		await importTemplate(opts);
-
-		// Reset destination template dir to allow re-import (the duplicate-name
-		// guard isn't tested here — we only care about tailwind dedup).
-		await rm(join(projectDir, 'templates', 'invoice'), { recursive: true });
-		// Reset manifest templates[] entry
-		const m = await readManifest(projectDir);
-		m.templates = [];
-		await writeManifest(projectDir, m);
-
-		const result = await importTemplate(opts);
-
-		expect(result.appendedTailwind).toBe(false);
-		const tw = await readFile(join(projectDir, 'tailwind.css'), 'utf-8');
-		const startCount = (tw.match(/poli-page-additions: showcase\/invoice — start/g) ?? [])
-			.length;
-		expect(startCount).toBe(1);
+		});
+		const folder = join(projectDir, 'templates', 'print');
+		expect(await readFile(join(folder, 'invoice.css'), 'utf-8')).toContain('--font-invoice');
+		expect(await readFile(join(folder, 'print.css'), 'utf-8')).toContain('.print');
 	});
+
+	it.each(['../invoice.css', 'sub/invoice.css', 'invoice.html'])(
+		'refuses the style sheet name %s before writing anything',
+		async (style) => {
+			const files = fullSource();
+			files['showcase/templates/invoice/manifest.json'] = JSON.stringify({
+				...INVOICE_MANIFEST,
+				styles: [style],
+			});
+			await expect(
+				importTemplate({
+					templateRef: { collection: 'showcase', name: 'invoice' },
+					projectDir,
+					homeDir: fakeHome,
+					fetcher: makeFetcher(files),
+				})
+			).rejects.toThrow(/Unsafe styles/);
+			await expect(stat(join(projectDir, 'templates', 'invoice'))).rejects.toThrow();
+		}
+	);
 });
 
 describe('importTemplate — validation errors', () => {
@@ -727,7 +739,7 @@ describe('importTemplate — paths from the source', () => {
 		await expect(stat(join(projectDir, 'templates', 'invoice'))).rejects.toThrow();
 	});
 
-	it.each(['tailwind.css', 'poli-page.json'])(
+	it.each(['poli-page.json'])(
 		'refuses a %s symlinked out of the project before the first write',
 		async (name) => {
 			const outsideFile = join(outsideDir, name);
@@ -795,27 +807,6 @@ describe('importTemplate — paths from the source', () => {
 		).rejects.toThrow(/symlink/);
 		expect(await readFile(keep, 'utf-8')).toBe('KEEP');
 		expect(await listFiles(projectDir)).toEqual(before);
-	});
-
-	it('refuses to rewrite a tailwind.css planted as a symlink inside the project', async () => {
-		await writeFile(
-			join(projectDir, 'keep.css'),
-			await readFile(join(projectDir, 'tailwind.css'))
-		);
-		const before = await readFile(join(projectDir, 'keep.css'), 'utf-8');
-		await rm(join(projectDir, 'tailwind.css'));
-		await symlink(join(projectDir, 'keep.css'), join(projectDir, 'tailwind.css'));
-		const files = await listFiles(projectDir);
-		await expect(
-			importTemplate({
-				templateRef: { collection: 'showcase', name: 'invoice' },
-				projectDir,
-				homeDir: fakeHome,
-				fetcher: makeFetcher(fullSource()),
-			})
-		).rejects.toThrow(/symlink/);
-		expect(await readFile(join(projectDir, 'keep.css'), 'utf-8')).toBe(before);
-		expect(await listFiles(projectDir)).toEqual(files);
 	});
 
 	it('refuses a numbered duplicate that is a dangling symlink out of the project', async () => {

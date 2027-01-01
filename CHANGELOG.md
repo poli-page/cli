@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **A template imported with `poli new --from-template` or `poli init --with-template` brings its own `.css` file**, in place of a block appended to `tailwind.css`. The source's `manifest.json` lists the files in `styles`; each is copied into `templates/<name>/`, where it applies to that template alone, and the one named like the source's HTML takes the new name. The project's `tailwind.css` is no longer touched, and `tailwind-additions.css` is no longer read: a source without `styles` imports without CSS.
+- **`poli init --starter` leaves out a template's `.css` that is a copy of the starter's `tailwind.css`**: the templates of the project share the one at its root.
+
 ## [0.19.0] - 2026-12-30
 
 ### Added
