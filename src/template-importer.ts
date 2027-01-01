@@ -400,12 +400,13 @@ export async function importTemplate(
 	await safeWriteFile(options.projectDir, join('templates', destName, destMockName), mockBuf);
 
 	// 7. Copy its style sheets beside it: they apply to this template alone, so
-	// the project's tailwind.css is not touched. The one named like the source's
-	// HTML is renamed with it, unless another sheet has that name.
+	// the project's tailwind.css is not touched. A sheet alone that is named like
+	// the source's HTML is renamed with it; several keep their names, which set
+	// the order they apply in.
 	const styles = tplManifest.styles ?? [];
 	const sourceStyle = `${basename(tplManifest.template.template, '.html')}.css`;
 	for (const [i, style] of styles.entries()) {
-		const renamed = style === sourceStyle && !styles.includes(`${destName}.css`);
+		const renamed = style === sourceStyle && styles.length === 1;
 		const file = renamed ? `${destName}.css` : style;
 		await safeWriteFile(options.projectDir, join('templates', destName, file), styleBufs[i]);
 	}

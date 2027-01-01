@@ -216,7 +216,13 @@ describe('importTemplate — happy path', () => {
 			destTemplateName: 'welcome',
 			projectDir,
 			homeDir: fakeHome,
-			fetcher: makeFetcher(fullSource()),
+			fetcher: makeFetcher({
+				...fullSource(),
+				'showcase/templates/invoice/manifest.json': JSON.stringify({
+					...INVOICE_MANIFEST,
+					styles: ['invoice.css'],
+				}),
+			}),
 		});
 
 		expect(result.destTemplateName).toBe('welcome');
@@ -224,7 +230,6 @@ describe('importTemplate — happy path', () => {
 		await stat(join(projectDir, 'templates', 'welcome', 'welcome.html'));
 		await stat(join(projectDir, 'templates', 'welcome', 'welcome.json'));
 		await stat(join(projectDir, 'templates', 'welcome', 'welcome.css'));
-		await stat(join(projectDir, 'templates', 'welcome', 'print.css'));
 		// Manifest entry uses the new name AND points at the renamed files
 		const manifest = await readManifest(projectDir);
 		expect(manifest.templates![0]).toMatchObject({
@@ -234,7 +239,7 @@ describe('importTemplate — happy path', () => {
 		});
 	});
 
-	it('keeps both style sheets when the new name is the one of another sheet', async () => {
+	it('keeps the names of several style sheets, which set their order', async () => {
 		await importTemplate({
 			templateRef: { collection: 'showcase', name: 'invoice' },
 			destTemplateName: 'print',
