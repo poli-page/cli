@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.20.0] - 2027-01-01
+
 ### Changed
 - **A template imported with `poli new --from-template` or `poli init --with-template` brings its own `.css` file**, in place of a block appended to `tailwind.css`. The source's `manifest.json` lists the files in `styles`; each is copied into `templates/<name>/`, where it applies to that template alone, and a single one named like the source's HTML takes the new name (several keep their names, which set the order they apply in). The project's `tailwind.css` is no longer touched, and `tailwind-additions.css` is no longer read: a source without `styles` imports without CSS.
 - **`poli init --starter` leaves out a template's `.css` that is a copy of the starter's `tailwind.css`**: the templates of the project share the one at its root.
@@ -595,7 +597,8 @@ auth improvements.
 - `poli versions list` / `poli versions download` — manage published versions.
 - `poli thumbnail` — generate page thumbnail images via the cloud API.
 
-[Unreleased]: https://github.com/poli-page/cli/compare/v0.19.0...HEAD
+[Unreleased]: https://github.com/poli-page/cli/compare/v0.20.0...HEAD
+[0.20.0]: https://github.com/poli-page/cli/compare/v0.19.0...v0.20.0
 [0.19.0]: https://github.com/poli-page/cli/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/poli-page/cli/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/poli-page/cli/compare/v0.16.0...v0.17.0
