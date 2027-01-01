@@ -35,7 +35,6 @@ const SOURCE: Record<string, string> = {
 	'showcase/templates/invoice/manifest.json': JSON.stringify(INVOICE),
 	'showcase/templates/invoice/invoice.html': '<div></div>',
 	'showcase/templates/invoice/invoice.json': '{}',
-	'showcase/templates/invoice/tailwind-additions.css': '',
 	'showcase/assets/images/logo.png': 'TEMPLATE_LOGO',
 };
 

@@ -35,7 +35,8 @@ const SOURCE_FILES: Record<string, string> = {
 	'getting-started/templates/welcome/welcome.json': '{"title":"Hi"}',
 	// Import metadata of the templates repo, not part of a project.
 	'getting-started/templates/welcome/manifest.json': '{}',
-	'getting-started/templates/welcome/tailwind-additions.css': '/* additions */',
+	'getting-started/templates/welcome/welcome.css': "@import 'tailwindcss';\n",
+	'getting-started/templates/welcome/extra.css': '.extra {}',
 	'showcase/templates/invoice/invoice.html': '<div/>',
 };
 
@@ -126,7 +127,9 @@ describe('poli init --starter', () => {
 			'{"title":"Hi"}'
 		);
 		await expect(stat(join(dir, 'templates/welcome/manifest.json'))).rejects.toThrow();
-		await expect(stat(join(dir, 'templates/welcome/tailwind-additions.css'))).rejects.toThrow();
+		// The copy of tailwind.css stays out, a style sheet of its own does not.
+		await expect(stat(join(dir, 'templates/welcome/welcome.css'))).rejects.toThrow();
+		await stat(join(dir, 'templates/welcome/extra.css'));
 		await expect(stat(join(dir, 'templates/invoice'))).rejects.toThrow();
 	});
 

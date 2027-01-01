@@ -55,6 +55,8 @@ export interface TemplateManifest {
 	};
 	images?: string[];
 	fonts?: TemplateManifestFontEntry[];
+	/** The `.css` files of the template's folder: a raw URL cannot list one. */
+	styles?: string[];
 }
 
 export type ConflictResolution = 'overwrite' | 'duplicate' | 'skip';
@@ -85,7 +87,6 @@ export interface ImportTemplateResult {
 	destTemplateName: string;
 	copiedImages: string[];
 	copiedFonts: string[];
-	appendedTailwind: boolean;
 }
 
 export const DEFAULT_SOURCE: TemplateSource = { owner: 'poli-page', repo: 'templates' };
@@ -161,7 +162,9 @@ function parseTemplateManifest(data: unknown): TemplateManifest {
 	// Copied into poli-page.json as they are, which refuses an unknown one.
 	const { format, orientation } = manifest.template;
 	if (format !== undefined && (typeof format !== 'string' || !isPageFormat(format))) {
-		throw new Error(`Unsafe template.format ${JSON.stringify(format)}: not a known page format.`);
+		throw new Error(
+			`Unsafe template.format ${JSON.stringify(format)}: not a known page format.`
+		);
 	}
 	if (
 		orientation !== undefined &&
@@ -171,7 +174,7 @@ function parseTemplateManifest(data: unknown): TemplateManifest {
 			`Unsafe template.orientation ${JSON.stringify(orientation)}: expected portrait or landscape.`
 		);
 	}
-	for (const field of ['fonts', 'images'] as const) {
+	for (const field of ['fonts', 'images', 'styles'] as const) {
 		if (manifest[field] !== undefined && !Array.isArray(manifest[field])) {
 			throw new Error(
 				`Unsafe ${field}[]: expected an array, got ${JSON.stringify(manifest[field])}.`
@@ -180,6 +183,13 @@ function parseTemplateManifest(data: unknown): TemplateManifest {
 	}
 	for (const font of manifest.fonts ?? []) assertSafeRelativePath(font?.src, 'fonts[].src');
 	for (const img of manifest.images ?? []) assertSafeRelativePath(img, 'images[]');
+	for (const style of manifest.styles ?? []) {
+		if (!isSafeSegment(style) || extname(style) !== '.css') {
+			throw new Error(
+				`Unsafe styles[] ${JSON.stringify(style)}: expected a .css file of the template's folder.`
+			);
+		}
+	}
 	return manifest;
 }
 
@@ -288,9 +298,8 @@ export async function importTemplate(
 
 	// 2. Check destination doesn't already exist in the project
 	const destDir = await resolveInside(options.projectDir, join('templates', destName));
-	// The import rewrites these two root files: refuse a symlink out of the
-	// project (and, for tailwind.css, any symlink) before anything is written.
-	const tailwindPath = await resolveWritable(options.projectDir, 'tailwind.css');
+	// The import rewrites this root file: refuse a symlink out of the project
+	// before anything is written.
 	await resolveInside(options.projectDir, MANIFEST_FILENAME);
 	if (existsSync(destDir)) {
 		throw new Error(
@@ -298,7 +307,7 @@ export async function importTemplate(
 		);
 	}
 
-	// 3. Fetch the per-template manifest + body files + tailwind block
+	// 3. Fetch the per-template manifest + body files + style sheets
 	const tplBase = `${ref.collection}/templates/${ref.name}`;
 	const tplManifest = await fetchJson(
 		source,
@@ -324,8 +333,10 @@ export async function importTemplate(
 		fetchOpts
 	);
 	const mockBuf = await fetchRaw(source, `${tplBase}/${tplManifest.template.mock}`, fetchOpts);
-	const taBuf = await fetchRaw(source, `${tplBase}/tailwind-additions.css`, fetchOpts);
-	const tailwindAdditions = taBuf.toString('utf-8');
+	const styleBufs: Buffer[] = [];
+	for (const style of tplManifest.styles ?? []) {
+		styleBufs.push(await fetchRaw(source, `${tplBase}/${style}`, fetchOpts));
+	}
 
 	// 4. Fetch the fonts and images, then settle every conflict (prompt,
 	// numbered duplicate) before the first write into the project.
@@ -388,17 +399,16 @@ export async function importTemplate(
 	await safeWriteFile(options.projectDir, join('templates', destName, destHtmlName), htmlBuf);
 	await safeWriteFile(options.projectDir, join('templates', destName, destMockName), mockBuf);
 
-	// 7. Append tailwind block (idempotent — keyed by source <coll>/<tpl>)
-	const markerKey = `${ref.collection}/${ref.name}`;
-	const startMarker = `/* === poli-page-additions: ${markerKey} — start === */`;
-	const endMarker = `/* === poli-page-additions: ${markerKey} — end === */`;
-	const existingTailwind = await readFile(tailwindPath, 'utf-8');
-	let appendedTailwind = false;
-	if (!existingTailwind.includes(startMarker)) {
-		const newBlock = `\n${startMarker}\n${tailwindAdditions.trimEnd()}\n${endMarker}\n`;
-		const tailwind = existingTailwind.trimEnd() + newBlock;
-		await safeWriteFile(options.projectDir, 'tailwind.css', tailwind);
-		appendedTailwind = true;
+	// 7. Copy its style sheets beside it: they apply to this template alone, so
+	// the project's tailwind.css is not touched. A sheet alone that is named like
+	// the source's HTML is renamed with it; several keep their names, which set
+	// the order they apply in.
+	const styles = tplManifest.styles ?? [];
+	const sourceStyle = `${basename(tplManifest.template.template, '.html')}.css`;
+	for (const [i, style] of styles.entries()) {
+		const renamed = style === sourceStyle && styles.length === 1;
+		const file = renamed ? `${destName}.css` : style;
+		await safeWriteFile(options.projectDir, join('templates', destName, file), styleBufs[i]);
 	}
 
 	// 8. Merge into poli-page.json
@@ -428,7 +438,7 @@ export async function importTemplate(
 
 	await writeManifest(options.projectDir, projectManifest);
 
-	return { destTemplateName: destName, copiedImages, copiedFonts, appendedTailwind };
+	return { destTemplateName: destName, copiedImages, copiedFonts };
 }
 
 export interface StarterFile {
@@ -442,9 +452,10 @@ interface GitTreeResponse {
 	truncated?: boolean;
 }
 
-// Per-template metadata the templates repo keeps for `--with-template`
-// imports. A project never carries them (the API seeds without them too).
-const STARTER_IMPORT_ONLY_RE = /^templates\/[^/]+\/(?:manifest\.json|tailwind-additions\.css)$/;
+// Per-template files the templates repo keeps for `--with-template` imports.
+// A project never carries them (the API seeds without them too).
+const STARTER_MANIFEST_RE = /^templates\/[^/]+\/manifest\.json$/;
+const TEMPLATE_STYLE_RE = /^templates\/[^/]+\/[^/]+\.css$/;
 
 /**
  * Fetch every file of a starter project — a top-level folder of the
@@ -481,7 +492,7 @@ export async function fetchStarter(
 	const paths = (tree.tree ?? [])
 		.filter((entry) => entry.type === 'blob' && entry.path.startsWith(prefix))
 		.map((entry) => entry.path.slice(prefix.length))
-		.filter((path) => !STARTER_IMPORT_ONLY_RE.test(path));
+		.filter((path) => !STARTER_MANIFEST_RE.test(path));
 
 	if (!paths.includes(MANIFEST_FILENAME)) {
 		throw new Error(`Unknown starter "${starter}" in source ${source.owner}/${source.repo}.`);
@@ -500,7 +511,12 @@ export async function fetchStarter(
 	for (const path of paths) {
 		files.push({ path, content: await fetchRaw(source, `${prefix}${path}`, options) });
 	}
-	return files;
+	// A template's copy of the starter's own tailwind.css serves an import of that
+	// template alone. Here it would override every later edit of tailwind.css.
+	const shared = files.find((file) => file.path === 'tailwind.css')?.content;
+	return files.filter(
+		(file) => !(TEMPLATE_STYLE_RE.test(file.path) && shared?.equals(file.content))
+	);
 }
 
 // Where an asset goes, and the bytes to write there (null: nothing to write).

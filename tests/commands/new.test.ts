@@ -40,6 +40,7 @@ const SHOWCASE_INVOICE: TemplateManifest = {
 	},
 	images: [],
 	fonts: [],
+	styles: ['invoice.css'],
 };
 
 const STRUCTURES_BLANK: TemplateManifest = {
@@ -70,12 +71,11 @@ const SOURCE_FILES: Record<string, string> = {
 	'showcase/templates/invoice/invoice.html':
 		'<div class="poli-header">{{ company }}</div><div class="poli-footer"></div>',
 	'showcase/templates/invoice/invoice.json': '{"company":"Acme"}',
-	'showcase/templates/invoice/tailwind-additions.css':
+	'showcase/templates/invoice/invoice.css':
 		'@theme { --color-accent: #e2725b; }',
 	'structures/templates/blank/manifest.json': JSON.stringify(STRUCTURES_BLANK),
 	'structures/templates/blank/blank.html': '<div></div>',
 	'structures/templates/blank/blank.json': '{}',
-	'structures/templates/blank/tailwind-additions.css': '',
 };
 
 describe('poli new', () => {

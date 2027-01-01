@@ -31,6 +31,7 @@ const SHOWCASE_INVOICE: TemplateManifest = {
 	},
 	images: [],
 	fonts: [],
+	styles: ['invoice.css'],
 };
 
 const SOURCE_FILES: Record<string, string> = {
@@ -38,7 +39,7 @@ const SOURCE_FILES: Record<string, string> = {
 	'showcase/templates/invoice/manifest.json': JSON.stringify(SHOWCASE_INVOICE),
 	'showcase/templates/invoice/invoice.html': '<div>Invoice</div>',
 	'showcase/templates/invoice/invoice.json': '{"company":"Acme"}',
-	'showcase/templates/invoice/tailwind-additions.css':
+	'showcase/templates/invoice/invoice.css':
 		'@theme { --color-accent: #e2725b; }',
 };
 
@@ -205,9 +206,8 @@ describe('poli init', () => {
 			expect(manifest.templates).toHaveLength(1);
 			expect(manifest.templates[0].name).toBe('invoice');
 
-			// Tailwind appended with markers
-			const tw = await readFile(join(projectDir, 'tailwind.css'), 'utf-8');
-			expect(tw).toMatch(/poli-page-additions: showcase\/invoice — start/);
+			// Its style sheet beside it
+			await stat(join(projectDir, 'templates', 'invoice', 'invoice.css'));
 		});
 
 		it('renames the imported template via --template-name', async () => {
